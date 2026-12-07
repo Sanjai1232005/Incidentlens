@@ -17,3 +17,19 @@ The UI is a static single-page app talking to FastAPI over REST and SSE. Next.js
 ## 2026-12-07: Python 3.12
 
 The machine has Python 3.14, but several planned dependencies (Drain3, fastembed/onnxruntime) may lack 3.14 wheels. The project is pinned to 3.12 through uv.
+
+## 2026-12-07: Opaque incident IDs; test telemetry not downloaded while tuning
+
+RCAEval case names (`re2ob_checkoutservice_cpu_1`) contain the answer. Incidents get a hashed ID (`inc-xxxxxxxx`), and the real name is stored only in `data/answers/answers.json`. `prepare` downloads dev telemetry by default and never test telemetry unless asked, so tuning cannot touch the test split.
+
+## 2026-12-07: One clock choke point in DuckDB views
+
+"now" = fault injection + 5 min, following the benchmark's convention of anchoring on injection time. Every tool reads through `telemetry.store.connect`, whose `metrics` / `logs` / `traces` views already filter `ts <= now`. No tool can see the future by accident. A unit test checks this.
+
+## 2026-12-07: Alert rule never names a service
+
+In 7 of 15 dev incidents the frontend shows no symptom (e.g. email or checkout-memory faults). The alert therefore reports a frontend symptom when there is one, and otherwise a generic "N metrics across M services" alert. Naming the most anomalous service would give the agent the answer: it is top-1 in 13 of 15 dev cases.
+
+## 2026-12-07: Metric scan results on dev (first version, untuned)
+
+Robust z-score (median/MAD) of the last 5 min vs the 10 min before. Dev split, 15 incidents: faulty service top-1 in 13/15 and top-3 in 15/15, ~670 tokens and ~300 ms per scan. Both misses are productcatalogservice faults where its caller, recommendationservice, shows the larger latency spike. This error propagation is what the trace tools (Day 4) and the agents need to untangle.

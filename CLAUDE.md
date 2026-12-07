@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-This repository is **IncidentLens**, and as of 2026-12-07 only the Day 1 scaffold exists. Everything below comes from the project plan, which is the source of truth for scope, schedule and design. A condensed markdown copy is in `docs/plan/` as five files (start at `docs/plan/1-overview.md`; the day-by-day schedule is in `4-schedule-and-deployment.md`); the original is `C:\Users\sanja\Documents\IncidentLens_Project_Plan.pdf`. Once code lands, update this file to match what was actually built and remove anything that turned out differently.
+This repository is **IncidentLens**, and as of 2026-12-07 Days 1–3 are done (scaffold, data loader, clock + metric scan + alert). Everything below comes from the project plan, which is the source of truth for scope, schedule and design. A condensed markdown copy is in `docs/plan/` as five files (start at `docs/plan/1-overview.md`; the day-by-day schedule is in `4-schedule-and-deployment.md`); the original is `C:\Users\sanja\Documents\IncidentLens_Project_Plan.pdf`. Once code lands, update this file to match what was actually built and remove anything that turned out differently.
 
 IncidentLens is an evidence-grounded multi-agent system for incident root-cause analysis (RCA). It replays recorded failures from the RCAEval RE2 Online Boutique benchmark and identifies the root-cause service and fault type (cpu / memory / disk / delay / loss / socket). Every claim must cite stored evidence. It proposes a remediation that runs only after human approval, and is measured against baselines.
 
@@ -17,7 +17,8 @@ Day 1 scaffold exists (uv, Postgres, CI). Eval, demo scripts and `web/` are stil
 - Unit tests only (no Docker): `uv run pytest -m "not integration"`
 - Lint / types: `uv run ruff check .`, `uv run mypy src`
 - Tests: `uv run pytest`; single test: `uv run pytest tests/unit/test_x.py::test_name`
-- Evaluation: `uv run python -m eval.run_eval --config C2 --split test` (configs C0–C4, splits train/dev/test)
+- Prepare data: `uv run python -m incidentlens.data.prepare` (dev split by default; `--splits train dev --limit 0` for more). Check tools against dev answers: `uv run python -m eval.check_tools`
+- Evaluation (planned): `uv run python -m eval.run_eval --config C2 --split test` (configs C0–C4, splits train/dev/test)
 - AWS live demo backend: `scripts/demo_up.ps1` / `scripts/demo_down.ps1` (start/stop the EC2 instance)
 
 The developer works on Windows 11 with WSL2, Docker Desktop and Node 20+. The frontend is a React + Vite (TypeScript) single-page app in `web/`. `npm run build` produces static files in `web/dist/`, which are hosted on S3 + CloudFront.
