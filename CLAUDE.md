@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-This repository is **IncidentLens**, and as of 2026-12-07 Days 1–3 are done (scaffold, data loader, clock + metric scan + alert). Everything below comes from the project plan, which is the source of truth for scope, schedule and design. A condensed markdown copy is in `docs/plan/` as five files (start at `docs/plan/1-overview.md`; the day-by-day schedule is in `4-schedule-and-deployment.md`); the original is `C:\Users\sanja\Documents\IncidentLens_Project_Plan.pdf`. Once code lands, update this file to match what was actually built and remove anything that turned out differently.
+This repository is **IncidentLens**, and as of 2026-12-07 Days 1–4 are done (scaffold, data loader, clock, alert, metric/log/trace/graph tools). Everything below comes from the project plan, which is the source of truth for scope, schedule and design. A condensed markdown copy is in `docs/plan/` as five files (start at `docs/plan/1-overview.md`; the day-by-day schedule is in `4-schedule-and-deployment.md`); the original is `C:\Users\sanja\Documents\IncidentLens_Project_Plan.pdf`. Once code lands, update this file to match what was actually built and remove anything that turned out differently.
 
 IncidentLens is an evidence-grounded multi-agent system for incident root-cause analysis (RCA). It replays recorded failures from the RCAEval RE2 Online Boutique benchmark and identifies the root-cause service and fault type (cpu / memory / disk / delay / loss / socket). Every claim must cite stored evidence. It proposes a remediation that runs only after human approval, and is measured against baselines.
 

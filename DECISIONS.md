@@ -33,3 +33,15 @@ In 7 of 15 dev incidents the frontend shows no symptom (e.g. email or checkout-m
 ## 2026-12-07: Metric scan results on dev (first version, untuned)
 
 Robust z-score (median/MAD) of the last 5 min vs the 10 min before. Dev split, 15 incidents: faulty service top-1 in 13/15 and top-3 in 15/15, ~670 tokens and ~300 ms per scan. Both misses are productcatalogservice faults where its caller, recommendationservice, shows the larger latency spike. This error propagation is what the trace tools (Day 4) and the agents need to untangle.
+
+## 2026-12-07: Trace edge latency is measured from the caller's side
+
+The first version timed edges with the callee's server span, which misses network delay and packet loss: those happen between the services. Edges now use the caller's client span (what the caller observes), plus `network_gap` (caller-observed minus callee-internal time). Dev top-1 for trace edges went from 4/15 to 13/15. This is a measurement fix, not threshold tuning. Results should still be confirmed on train data before being trusted.
+
+## 2026-12-07: Logs are masked and processed in a fixed order
+
+Log messages contain UUIDs, product IDs and card-like numbers (synthetic payment data). Drain3 masks these, so tools emit templates only, never raw values. Drain3's clustering depends on input order, and DuckDB's GROUP BY returns rows in no fixed order, which made the tool silently non-deterministic. The query now orders its rows, and a test checks the output is repeatable.
+
+## 2026-12-07: Day 4 tool results on dev
+
+Faulty service rank across 15 dev incidents. Metric scan: top-1 13/15, top-3 15/15. Trace edges: top-1 13/15, top-3 14/15. Self time: top-1 4/15. Logs: top-1 4/15; productcatalogservice writes no logs. For every dev incident, the metric scan or the trace edges ranks the faulty service first; the two metric misses are both trace-edge hits. Worst-case output is about 700 tokens per tool.
