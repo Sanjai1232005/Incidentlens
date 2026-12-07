@@ -45,3 +45,13 @@ Log messages contain UUIDs, product IDs and card-like numbers (synthetic payment
 ## 2026-12-07: Day 4 tool results on dev
 
 Faulty service rank across 15 dev incidents. Metric scan: top-1 13/15, top-3 15/15. Trace edges: top-1 13/15, top-3 14/15. Self time: top-1 4/15. Logs: top-1 4/15; productcatalogservice writes no logs. For every dev incident, the metric scan or the trace edges ranks the faulty service first; the two metric misses are both trace-edge hits. Worst-case output is about 700 tokens per tool.
+
+## 2026-12-08: SQL escape hatch is sandboxed in four layers
+
+`query_telemetry_sql` runs LLM-written SQL, so the query is treated as hostile:
+1. **Parse check:** exactly one statement, and it must be a SELECT, checked with DuckDB's own parser rather than regexes.
+2. **Sandbox:** a fresh in-memory database holding only this incident's rows up to "now". `enable_external_access` is then turned off and the configuration is locked, so `read_csv`, `read_parquet`, `ATTACH` and `COPY` cannot reach the disk. That covers the answers file and the full Parquet files that contain future rows.
+3. **Limits:** 50 rows, a 5 s timeout (via `interrupt()`) and a 512 MB memory cap.
+4. **Output:** text cells are cut at 200 characters and labelled untrusted.
+
+Errors come back as tool output with the table schema, so the agent can correct its query. Building the sandbox copies about 680K rows and takes about 0.4 s per call. That's acceptable for now; it could be cached per incident if it matters later.

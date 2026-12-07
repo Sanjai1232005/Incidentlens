@@ -4,7 +4,7 @@ An evidence-grounded multi-agent system for automated incident root-cause analys
 
 IncidentLens replays recorded microservice failures from the [RCAEval](https://github.com/phamquiluan/RCAEval) benchmark. It works out which service broke and how, cites stored evidence for every claim, and proposes a fix that runs only after a human approves it. Accuracy, cost and latency are measured against baselines.
 
-> **Status:** early development (week 1 of the plan). Results will appear here only from completed evaluation runs.
+> **Status:** week 1 of 4 done: data loader and deterministic telemetry tools. Results will appear here only from completed evaluation runs.
 
 The full plan is in [`docs/plan/`](docs/plan/1-overview.md).
 
