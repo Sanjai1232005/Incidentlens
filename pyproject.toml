@@ -18,6 +18,7 @@ dependencies = [
     "bm25s>=0.3.17",
     "pgvector>=0.5.1",
     "langfuse>=5.3.0",
+    "langgraph>=1.2.25",
 ]
 
 [dependency-groups]

@@ -1,0 +1,346 @@
+"""Multi-agent investigation as a LangGraph workflow.
+
+    START -> triage -> planner -> [metrics | logs | traces] -> synthesizer -> validate -> END
+                                   (in parallel, via Send)          ^             |
+                                                                    +-- repair ---+ (once)
+
+- triage (no LLM): fetches the incident context (E1, not counted against the tool budget)
+  and similar past incidents (counted), through MCP.
+- planner (LLM): writes a task per investigator. If its answer is unusable twice, a
+  default plan with all three investigators keeps the run alive.
+- investigators (LLM + tools): each runs a tool loop restricted to its own tools, with at
+  most `per_specialist_calls` calls, inside the run's overall tool budget. They return
+  Findings that cite evidence IDs. Malformed individual findings are dropped.
+- synthesizer (LLM): turns the findings into the final answer (RCAReport).
+- validate (code): the Day 11 citation validator; one repair round, as in the single
+  agent. Day 13 replaces this node with the full verifier (code + LLM critique + re-plan).
+
+Same model, tool budget (12) and token cap as the single agent, so they are comparable.
+
+    uv run python -m incidentlens.agents.multi_agent inc-011f3b9b --live
+"""
+
+import argparse
+import asyncio
+import json
+import operator
+import time
+import uuid
+from typing import Annotated, Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Send
+from mcp import Client
+from pydantic import ValidationError
+
+from incidentlens.agents import prompts as P
+from incidentlens.agents.runtime import LoopError, RunContext, extract_json, tool_loop, wrap
+from incidentlens.agents.schemas import (
+    AgentAnswer,
+    Finding,
+    Plan,
+    PlanTask,
+    RCAReport,
+    SpecialistReport,
+)
+from incidentlens.agents.single_agent import AgentResult
+from incidentlens.config import get_settings
+from incidentlens.evidence.store import EvidenceStore, MemoryEvidenceStore, RunInfo
+from incidentlens.evidence.validator import validate_report
+from incidentlens.llm.client import BudgetExceededError, LLMClient, RunBudget
+
+AGENT = "multi_agent"
+SPECIALIST_TOOLS: dict[str, set[str]] = {
+    "metrics": {"scan_metric_anomalies", "query_telemetry_sql", "search_knowledge"},
+    "logs": {"summarize_logs", "query_telemetry_sql", "search_knowledge"},
+    "traces": {"analyze_traces", "get_service_graph", "query_telemetry_sql", "search_knowledge"},
+}
+DEFAULT_PLAN = Plan(
+    tasks=[
+        PlanTask(specialist="metrics", focus="Which service's own resources changed most?"),
+        PlanTask(specialist="logs", focus="Which services log new or increased errors?"),
+        PlanTask(specialist="traces", focus="Which call edges degraded, and what do they share?"),
+    ],
+    rationale="default plan (planner output unusable)",
+)
+SPECIALIST_NUDGE = (
+    "Your tool budget is used up. Reply now with ONLY the JSON findings, using the "
+    "evidence you already have."
+)
+
+
+def prompts_hash() -> str:
+    return P.prompt_hash(
+        P.PLANNER_SYSTEM, P.SPECIALIST_SYSTEM, *P.SPECIALIST_GUIDANCE.values(),
+        P.SYNTHESIZER_SYSTEM,
+    )  # fmt: skip
+
+
+class State(TypedDict, total=False):
+    incident_id: str
+    plan: dict[str, Any]
+    findings: Annotated[list[dict[str, Any]], operator.add]  # merged from parallel branches
+    notes: Annotated[list[str], operator.add]
+    answer: dict[str, Any] | None
+    verdict: dict[str, Any] | None
+    repairs: int
+    feedback: str
+    status: str  # repairing | answered | invalid_report | parse_error
+    task: dict[str, Any]  # only in an investigator's Send payload
+
+
+def parse_specialist(obj: Any) -> SpecialistReport:
+    """Keep the well-formed findings; drop malformed ones instead of failing them all."""
+    if not isinstance(obj, dict) or not isinstance(obj.get("findings"), list):
+        raise ValueError('expected {"findings": [...]}')
+    good = []
+    for f in obj["findings"]:
+        try:
+            good.append(Finding.model_validate(f))
+        except ValidationError:
+            continue
+    return SpecialistReport(findings=good[:5], notes=str(obj.get("notes") or ""))
+
+
+def build_graph(ctx: RunContext, per_specialist_calls: int = 3) -> Any:
+    async def triage(state: State) -> State:
+        ctx_ev = await ctx.call_tool(
+            "get_incident_context", {"incident_id": state["incident_id"]}, count=False
+        )
+        alert = ctx_ev.data.get("alert", {}).get("text") or "incident alert"
+        await ctx.call_tool("find_similar_incidents", {"symptoms": alert[:500], "k": 3})
+        return {}
+
+    async def planner(state: State) -> State:
+        user = (
+            f"Incident {state['incident_id']}.\n{wrap(ctx.evidence[0])}\n\n"
+            f"Similar past incidents (knowledge, not evidence):\n{wrap(ctx.evidence[1])}"
+        )
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": P.PLANNER_SYSTEM.format(safety=P.SAFETY)},
+            {"role": "user", "content": user},
+        ]
+        for attempt in range(2):
+            res = await ctx.chat("planner", messages, max_tokens=800)
+            try:
+                plan = Plan.model_validate(extract_json(res.content))
+                return {"plan": plan.model_dump()}
+            except (ValueError, ValidationError) as e:
+                messages += [
+                    {"role": "assistant", "content": res.content},
+                    {"role": "user", "content": P.FIX_JSON.format(error=str(e)[:300])},
+                ]
+                if attempt:
+                    break
+        return {"plan": DEFAULT_PLAN.model_dump(), "notes": ["planner: used default plan"]}
+
+    def fan_out(state: State) -> list[Send]:
+        tasks = state["plan"]["tasks"]
+        seen: set[str] = set()
+        sends = []
+        for t in tasks:  # at most one task per investigator
+            if t["specialist"] not in seen:
+                seen.add(t["specialist"])
+                sends.append(Send("specialist", {"task": t}))
+        return sends
+
+    async def specialist(state: State) -> State:
+        task = PlanTask.model_validate(state["task"])
+        allowed = SPECIALIST_TOOLS[task.specialist]
+        system = P.SPECIALIST_SYSTEM.format(
+            specialist=task.specialist,
+            focus=task.focus,
+            suspects=", ".join(task.suspects) or "(none given)",
+            guidance=P.SPECIALIST_GUIDANCE[task.specialist],
+            tools=", ".join(sorted(allowed)),
+            max_calls=per_specialist_calls,
+            safety=P.SAFETY,
+        )
+        user = f"Incident {ctx.incident_id}.\n{wrap(ctx.evidence[0])}"
+        node = f"{task.specialist}_investigator"
+        try:
+            report, _ = await tool_loop(
+                ctx, node, system, user, allowed, per_specialist_calls,
+                parse_specialist, SPECIALIST_NUDGE, P.FIX_JSON,
+            )  # fmt: skip
+        except LoopError as e:
+            return {"notes": [f"{node}: {e}"]}
+        known = {e.evidence_id for e in ctx.evidence}
+        findings = [
+            {"specialist": task.specialist, **f.model_dump(),
+             "citations_ok": set(f.evidence_ids) <= known}
+            for f in report.findings
+        ]  # fmt: skip
+        notes = [f"{node}: {report.notes}"] if report.notes else []
+        return {"findings": findings, "notes": notes}
+
+    async def synthesizer(state: State) -> State:
+        index = "\n".join(
+            f"{e.evidence_id}: {e.tool} {json.dumps(e.args, separators=(',', ':'))}"
+            + (" (failed)" if e.is_error else "")
+            for e in ctx.evidence
+        )
+        user = (
+            f"Incident {state['incident_id']}.\n{wrap(ctx.evidence[0])}\n\n"
+            f"Plan:\n{json.dumps(state['plan'], indent=1)}\n\n"
+            f"Findings:\n{json.dumps(state.get('findings', []), indent=1)}\n\n"
+            f"Investigator notes: {json.dumps(state.get('notes', []))}\n\n"
+            f"Evidence index:\n{index}"
+        )
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": P.SYNTHESIZER_SYSTEM.format(safety=P.SAFETY)},
+            {"role": "user", "content": user},
+        ]
+        if state.get("status") == "repairing" and state.get("answer"):
+            messages += [
+                {"role": "assistant", "content": json.dumps(state["answer"])},
+                {"role": "user", "content": P.FIX_REPORT.format(problems=state["feedback"])},
+            ]
+        for attempt in range(2):
+            res = await ctx.chat("synthesizer", messages, max_tokens=1500)
+            try:
+                answer = AgentAnswer.model_validate(extract_json(res.content))
+                return {"answer": answer.model_dump()}
+            except (ValueError, ValidationError) as e:
+                if attempt:
+                    return {"answer": None, "status": "parse_error", "feedback": str(e)[:300]}
+                messages += [
+                    {"role": "assistant", "content": res.content},
+                    {"role": "user", "content": P.FIX_JSON.format(error=str(e)[:300])},
+                ]
+        raise AssertionError("unreachable")
+
+    def validate(state: State) -> State:
+        if state.get("answer") is None:
+            return {"status": "parse_error"}
+        report = RCAReport.from_answer(
+            state["incident_id"], AgentAnswer.model_validate(state["answer"])
+        )
+        verdict = validate_report(report, ctx.evidence)
+        if verdict.valid:
+            return {"verdict": verdict.to_dict(), "status": "answered"}
+        if state.get("repairs", 0) < 1:
+            return {
+                "verdict": verdict.to_dict(),
+                "status": "repairing",
+                "repairs": state.get("repairs", 0) + 1,
+                "feedback": verdict.feedback(),
+            }
+        return {"verdict": verdict.to_dict(), "status": "invalid_report"}
+
+    def after_validate(state: State) -> str:
+        return "synthesizer" if state.get("status") == "repairing" else END
+
+    g = StateGraph(State)
+    g.add_node("triage", triage)
+    g.add_node("planner", planner)
+    g.add_node("specialist", specialist)
+    g.add_node("synthesizer", synthesizer)
+    g.add_node("validate", validate)
+    g.add_edge(START, "triage")
+    g.add_edge("triage", "planner")
+    g.add_conditional_edges("planner", fan_out, ["specialist"])
+    g.add_edge("specialist", "synthesizer")
+    g.add_edge("synthesizer", "validate")
+    g.add_conditional_edges("validate", after_validate, ["synthesizer", END])
+    return g.compile()
+
+
+class MultiAgent:
+    def __init__(
+        self,
+        llm: LLMClient,
+        mcp: Client,
+        store: EvidenceStore | None = None,
+        max_tool_calls: int | None = None,
+        max_tokens: int | None = None,
+        per_specialist_calls: int = 3,
+    ) -> None:
+        s = get_settings()
+        self.llm = llm
+        self.mcp = mcp
+        self.store: EvidenceStore = store or MemoryEvidenceStore()
+        self.max_tool_calls = max_tool_calls or s.run_max_tool_calls
+        self.max_tokens = max_tokens or s.run_max_tokens
+        self.per_specialist_calls = per_specialist_calls
+
+    async def run(self, incident_id: str, run_id: str | None = None) -> AgentResult:
+        run = RunBudget(run_id or f"multi-{uuid.uuid4().hex[:12]}", self.max_tokens)
+        result = AgentResult(incident_id, run.run_id, self.llm.model, prompts_hash())
+        info = RunInfo(run.run_id, incident_id, AGENT, self.llm.model, result.prompt_hash)
+        self.store.start(info)
+        ctx = RunContext(incident_id, self.llm, self.mcp, self.store, run, self.max_tool_calls)
+        tracer = self.llm.tracer
+        tracer.start_trace(
+            run.run_id, AGENT, input={"incident_id": incident_id},
+            metadata={"prompt_hash": result.prompt_hash, "max_tool_calls": self.max_tool_calls},
+            tags=[AGENT],
+        )  # fmt: skip
+        t0 = time.perf_counter()
+        state: State = {}
+        try:
+            graph = build_graph(ctx, self.per_specialist_calls)
+            state = await graph.ainvoke({"incident_id": incident_id, "findings": [], "repairs": 0})
+            result.stop_reason = state.get("status", "parse_error")
+            if state.get("answer"):
+                result.report = RCAReport.from_answer(
+                    incident_id, AgentAnswer.model_validate(state["answer"])
+                )
+                result.verdict = validate_report(result.report, ctx.evidence)
+            if result.stop_reason != "answered":
+                result.error = state.get("feedback") or None
+        except BudgetExceededError as e:
+            result.stop_reason, result.error = "budget", str(e)
+        finally:
+            result.evidence = list(ctx.evidence)
+            result.tool_calls, result.repairs = ctx.tool_calls, state.get("repairs", 0)
+            result.llm_calls, result.cache_hits = run.calls, run.cache_hits
+            result.tokens, result.cost_usd = run.tokens_used, round(run.cost_usd, 6)
+            result.latency_s = round(time.perf_counter() - t0, 2)
+            result.extra = {
+                "plan": state.get("plan"),
+                "findings": state.get("findings", []),
+                "notes": state.get("notes", []),
+            }
+            if result.report is not None and result.verdict is not None:
+                self.store.save_report(
+                    run.run_id, result.report.model_dump(), result.verdict.to_dict()
+                )
+            self.store.finish(
+                run.run_id, "completed" if result.valid else "failed",
+                {k: getattr(result, k) for k in
+                 ("stop_reason", "tool_calls", "llm_calls", "tokens", "cost_usd")},
+            )  # fmt: skip
+            tracer.end_trace(
+                run.run_id,
+                output=result.report.model_dump() if result.report else {"error": result.error},
+                metadata={"stop_reason": result.stop_reason, "valid": result.valid,
+                          "tool_calls": result.tool_calls, "cost_usd": result.cost_usd},
+            )  # fmt: skip
+            tracer.flush()
+        return result
+
+
+async def _main() -> None:
+    from incidentlens.evidence.store import PostgresEvidenceStore
+    from incidentlens.llm.client import default_client
+    from incidentlens.mcp_server.server import build_server
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("incident_id")
+    parser.add_argument("--live", action="store_true", help="allow paid calls to OpenRouter")
+    args = parser.parse_args()
+    if not args.live:
+        raise SystemExit("Refusing to call a paid LLM without --live.")
+    llm = default_client()
+    store = PostgresEvidenceStore(get_settings().database_url)
+    async with Client(build_server()) as mcp:
+        result = await MultiAgent(llm, mcp, store).run(args.incident_id)
+    print(json.dumps(result.summary(), indent=1, default=str))
+    print("langfuse trace:", llm.tracer.trace_url(result.run_id))
+    if llm.tracer.errors:
+        print("tracing problems:", llm.tracer.errors)
+
+
+if __name__ == "__main__":
+    asyncio.run(_main())

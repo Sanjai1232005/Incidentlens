@@ -30,6 +30,8 @@ from incidentlens.agents.prompts import (
     SINGLE_AGENT_SYSTEM,
     prompt_hash,
 )
+from incidentlens.agents.runtime import extract_json, wrap
+from incidentlens.agents.runtime import to_openai_tools as runtime_tools
 from incidentlens.agents.schemas import AgentAnswer, RCAReport
 from incidentlens.config import get_settings
 from incidentlens.evidence.store import Evidence, EvidenceStore, MemoryEvidenceStore, RunInfo
@@ -65,6 +67,7 @@ class AgentResult:
     cost_usd: float = 0.0
     latency_s: float = 0.0
     error: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)  # agent-specific (plan, findings)
 
     @property
     def valid(self) -> bool:
@@ -84,38 +87,16 @@ class AgentResult:
                 for e in self.evidence
             ],
             **{k: getattr(self, k) for k in STAT_FIELDS},
+            **self.extra,
         }
-
-
-def wrap(ev: Evidence) -> str:
-    """Tool output as clearly labelled, untrusted data."""
-    return (
-        f'<tool_result evidence_id="{ev.evidence_id}" tool="{ev.tool}">\n'
-        f"{ev.result}\n</tool_result>"
-    )
 
 
 def to_openai_tools(mcp_tools: list[Any]) -> list[dict[str, Any]]:
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": t.name,
-                "description": t.description or "",
-                "parameters": t.input_schema,
-            },
-        }
-        for t in mcp_tools
-        if t.name not in HIDDEN_TOOLS
-    ]
+    return runtime_tools(mcp_tools, {t.name for t in mcp_tools} - HIDDEN_TOOLS)
 
 
 def parse_answer(text: str) -> AgentAnswer:
-    """Accept the JSON object even if the model wrapped it in a code fence or prose."""
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("no JSON object found")
-    return AgentAnswer.model_validate(json.loads(text[start : end + 1]))
+    return AgentAnswer.model_validate(extract_json(text))
 
 
 class SingleAgent:

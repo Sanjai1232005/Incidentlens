@@ -47,3 +47,32 @@ class RCAReport(BaseModel):
             hypotheses=answer.hypotheses,
             open_questions=answer.open_questions,
         )
+
+
+# --- multi-agent workflow -------------------------------------------------------------
+
+Specialist = Literal["metrics", "logs", "traces"]
+
+
+class PlanTask(BaseModel):
+    specialist: Specialist
+    focus: str = Field(max_length=500, description="What this investigator should check")
+    suspects: list[str] = Field(default=[], max_length=5)
+
+
+class Plan(BaseModel):
+    tasks: list[PlanTask] = Field(min_length=1, max_length=3)
+    rationale: str = ""
+
+
+class Finding(BaseModel):
+    claim: str
+    component: str | None = None
+    fault_type: FaultType | None = None
+    evidence_ids: list[str] = Field(min_length=1)
+    severity: Literal["high", "medium", "low"]
+
+
+class SpecialistReport(BaseModel):
+    findings: list[Finding] = Field(default=[], max_length=5)
+    notes: str = ""

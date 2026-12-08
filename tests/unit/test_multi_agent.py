@@ -1,0 +1,226 @@
+"""Multi-agent graph with a role-aware fake LLM and the real MCP server ($0).
+
+With three investigators in parallel, the order of LLM calls is not fixed, so the fake
+answers by role (recognised from the system prompt) and cites the evidence IDs it was
+actually given. The synthetic incident (conftest.data_dir) has a CPU fault in
+paymentservice.
+"""
+
+import re
+import threading
+import time
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from mcp import Client
+
+from incidentlens.agents.multi_agent import DEFAULT_PLAN, SPECIALIST_TOOLS, MultiAgent
+from incidentlens.evidence.store import MemoryEvidenceStore
+from incidentlens.llm.cache import DiskCache
+from incidentlens.llm.client import LLMClient
+from incidentlens.llm.fake import answer, tool_call
+from incidentlens.llm.ledger import MemoryLedger
+from incidentlens.llm.pricing import Price
+from incidentlens.llm.tracing import Tracer
+from incidentlens.mcp_server.server import build_server
+from incidentlens.retrieval.chunking import chunk_corpus
+from incidentlens.retrieval.corpus import load_corpus
+from incidentlens.retrieval.search import HybridRetriever
+
+IID = "inc-0000beef"
+PLAN = {
+    "tasks": [
+        {"specialist": "metrics", "focus": "resources", "suspects": ["paymentservice"]},
+        {"specialist": "logs", "focus": "errors", "suspects": []},
+        {"specialist": "traces", "focus": "edges", "suspects": []},
+    ],
+    "rationale": "check everything",
+}
+FIRST_TOOL = {"metrics": "scan_metric_anomalies", "logs": "summarize_logs",
+              "traces": "analyze_traces"}  # fmt: skip
+
+Reply = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+def role_of(payload: dict[str, Any]) -> str:
+    system: str = payload["messages"][0]["content"]
+    if system.startswith("You are the "):
+        return system.split()[3]  # metrics | logs | traces
+    return "planner" if "Write a plan" in system else "synthesizer"
+
+
+def last_evidence_id(payload: dict[str, Any]) -> str:
+    text = " ".join(str(m.get("content") or "") for m in payload["messages"])
+    ids: list[str] = re.findall(r'evidence_id="(E\d+)"', text)
+    return ids[-1]
+
+
+def specialist_default(payload: dict[str, Any]) -> dict[str, Any]:
+    """First turn: call its main tool. Second turn: report one finding citing it."""
+    role = role_of(payload)
+    if not any(m["role"] == "tool" for m in payload["messages"]):
+        return tool_call(FIRST_TOOL[role], {"incident_id": IID}, call_id=f"c-{role}")
+    comp, fault = ("paymentservice", "cpu") if role == "metrics" else (None, None)
+    return answer({"findings": [{"claim": f"{role} saw something", "component": comp,
+                   "fault_type": fault, "evidence_ids": [last_evidence_id(payload)],
+                   "severity": "high"}]})  # fmt: skip
+
+
+def synth_default(payload: dict[str, Any]) -> dict[str, Any]:
+    user = payload["messages"][1]["content"]
+    scan = re.search(r"(E\d+): scan_metric_anomalies", user)
+    eid = scan.group(1) if scan else "E1"
+    return answer({"hypotheses": [{"component": "paymentservice", "fault_type": "cpu",
+                   "confidence": 0.8, "evidence_ids": [eid], "reasoning": "cpu up"}]})  # fmt: skip
+
+
+class RoleTransport:
+    """Replies by role; per-role overrides are consumed in order, then defaults apply."""
+
+    def __init__(self, overrides: dict[str, list[Reply]] | None = None, delay: float = 0) -> None:
+        self.overrides = {k: list(v) for k, v in (overrides or {}).items()}
+        self.delay = delay
+        self.calls: list[str] = []
+        self.payloads: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+
+    def complete(self, payload: dict[str, Any]) -> dict[str, Any]:
+        role = role_of(payload)
+        with self._lock:
+            self.calls.append(role)
+            self.payloads.append(payload)
+            queue = self.overrides.get(role)
+            reply = queue.pop(0) if queue else None
+        if self.delay and role in SPECIALIST_TOOLS:
+            time.sleep(self.delay)
+        if reply is None:
+            reply = {"planner": lambda p: answer(PLAN), "synthesizer": synth_default}.get(
+                role, specialist_default
+            )
+        message = reply(payload)
+        return {"choices": [{"message": message}], "usage": {"prompt_tokens": 100,
+                "completion_tokens": 20, "cost": 0.001}}  # fmt: skip
+
+
+@pytest.fixture
+async def mcp(
+    data_dir: Path, make_retriever: Callable[..., HybridRetriever]
+) -> AsyncIterator[Client]:
+    kb = make_retriever(chunk_corpus(load_corpus()))
+    async with Client(build_server(data_dir, lambda: kb)) as c:
+        yield c
+
+
+def llm(tmp_path: Path, transport: RoleTransport) -> LLMClient:
+    return LLMClient(
+        transport, MemoryLedger(), DiskCache(tmp_path / "cache"), Tracer("http://x", "", ""),
+        Price("fake/model", 1e-7, 5e-7), budget_usd=4.0,
+    )  # fmt: skip
+
+
+@pytest.mark.anyio
+async def test_end_to_end(tmp_path: Path, mcp: Client) -> None:
+    t = RoleTransport()
+    store = MemoryEvidenceStore()
+    r = await MultiAgent(llm(tmp_path, t), mcp, store).run(IID)
+
+    assert r.stop_reason == "answered" and r.valid and r.error is None
+    assert r.report is not None and r.report.hypotheses[0].component == "paymentservice"
+    tools = [e.tool for e in r.evidence]
+    assert tools[:2] == ["get_incident_context", "find_similar_incidents"]
+    assert sorted(tools[2:]) == ["analyze_traces", "scan_metric_anomalies", "summarize_logs"]
+    assert [e.evidence_id for e in r.evidence] == ["E1", "E2", "E3", "E4", "E5"]
+    assert r.tool_calls == 4  # similar incidents + one per investigator (context not counted)
+    assert sorted(t.calls) == sorted(["planner", "synthesizer"] + 2 * ["metrics", "logs", "traces"])
+    assert r.llm_calls == 8 and r.cost_usd == pytest.approx(0.008)
+    findings = r.extra["findings"]
+    assert sorted(f["specialist"] for f in findings) == ["logs", "metrics", "traces"]
+    assert all(f["citations_ok"] for f in findings)
+    synth = next(p for p in t.payloads if role_of(p) == "synthesizer")
+    synth_user = synth["messages"][1]["content"]
+    assert "Findings:" in synth_user and "Evidence index:" in synth_user
+    assert store.runs[r.run_id]["status"] == "completed" and r.run_id in store.reports
+
+
+@pytest.mark.anyio
+async def test_investigators_run_in_parallel(tmp_path: Path, mcp: Client) -> None:
+    t = RoleTransport(delay=0.4)  # each of the 6 investigator calls takes 0.4 s
+    start = time.perf_counter()
+    r = await MultiAgent(llm(tmp_path, t), mcp).run(IID)
+    elapsed = time.perf_counter() - start
+    assert r.valid
+    assert elapsed < 0.4 * 6 * 0.6  # serial would be >= 2.4 s; parallel is about 0.8 s
+
+
+@pytest.mark.anyio
+async def test_investigators_only_get_their_own_tools(tmp_path: Path, mcp: Client) -> None:
+    sneaky = tool_call("analyze_traces", {"incident_id": IID}, call_id="sneak")
+    t = RoleTransport({"metrics": [lambda p: sneaky]})
+    r = await MultiAgent(llm(tmp_path, t), mcp).run(IID)
+    metrics_payloads = [p for p in t.payloads if role_of(p) == "metrics"]
+    offered = {x["function"]["name"] for x in metrics_payloads[0]["tools"]}
+    assert offered == SPECIALIST_TOOLS["metrics"]
+    refused = [m for m in metrics_payloads[1]["messages"] if m["role"] == "tool"]
+    assert "not one of your tools" in refused[0]["content"]
+    assert [e.tool for e in r.evidence].count("analyze_traces") == 1  # only the traces one
+
+
+@pytest.mark.anyio
+async def test_unusable_plan_falls_back_to_default(tmp_path: Path, mcp: Client) -> None:
+    t = RoleTransport({"planner": [lambda p: answer("no plan"), lambda p: answer("still no")]})
+    r = await MultiAgent(llm(tmp_path, t), mcp).run(IID)
+    assert r.valid and r.extra["plan"] == DEFAULT_PLAN.model_dump()
+    assert "planner: used default plan" in r.extra["notes"]
+
+
+@pytest.mark.anyio
+async def test_one_failing_investigator_does_not_stop_the_run(tmp_path: Path, mcp: Client) -> None:
+    garbage = [lambda p: answer("?"), lambda p: answer("??")]
+    t = RoleTransport({"logs": garbage})
+    r = await MultiAgent(llm(tmp_path, t), mcp).run(IID)
+    assert r.valid
+    assert sorted(f["specialist"] for f in r.extra["findings"]) == ["metrics", "traces"]
+    assert any(n.startswith("logs_investigator") for n in r.extra["notes"])
+
+
+@pytest.mark.anyio
+async def test_invalid_report_gets_one_repair(tmp_path: Path, mcp: Client) -> None:
+    bad = answer({"hypotheses": [{"component": "paymentservice", "fault_type": "cpu",
+                  "confidence": 0.8, "evidence_ids": ["E99"], "reasoning": "x"}]})  # fmt: skip
+    t = RoleTransport({"synthesizer": [lambda p: bad]})
+    r = await MultiAgent(llm(tmp_path, t), mcp).run(IID)
+    assert r.stop_reason == "answered" and r.repairs == 1
+    repair = [p for p in t.payloads if role_of(p) == "synthesizer"][1]
+    assert "E99" in repair["messages"][-1]["content"]
+
+
+@pytest.mark.anyio
+async def test_still_invalid_after_repair_is_rejected(tmp_path: Path, mcp: Client) -> None:
+    bad = answer({"hypotheses": [{"component": "nosuchservice", "fault_type": "cpu",
+                  "confidence": 0.8, "evidence_ids": ["E3"], "reasoning": "x"}]})  # fmt: skip
+    t = RoleTransport({"synthesizer": [lambda p: bad, lambda p: bad]})
+    store = MemoryEvidenceStore()
+    r = await MultiAgent(llm(tmp_path, t), mcp, store).run(IID)
+    assert r.stop_reason == "invalid_report" and not r.valid
+    assert store.runs[r.run_id]["status"] == "failed"
+
+
+@pytest.mark.anyio
+async def test_per_investigator_tool_cap(tmp_path: Path, mcp: Client) -> None:
+    def graph_call(i: int) -> Reply:
+        return lambda p: tool_call("get_service_graph", {"incident_id": IID}, f"g{i}")
+
+    loop = [graph_call(i) for i in range(5)]
+    t = RoleTransport({"traces": loop})
+    r = await MultiAgent(llm(tmp_path, t), mcp, per_specialist_calls=2).run(IID)
+    assert [e.tool for e in r.evidence].count("get_service_graph") == 2
+    assert r.valid
+
+
+@pytest.mark.anyio
+async def test_run_budget_ends_cleanly(tmp_path: Path, mcp: Client) -> None:
+    t = RoleTransport()
+    r = await MultiAgent(llm(tmp_path, t), mcp, max_tokens=800).run(IID)
+    assert r.stop_reason == "budget" and "cap" in (r.error or "")

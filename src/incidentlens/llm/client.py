@@ -14,6 +14,7 @@ Agents never import an LLM SDK; they get an LLMClient.
 """
 
 import json
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -150,6 +151,7 @@ class LLMClient:
         self.min_credit_usd = min_credit_usd
         self._credit_check = credit_check
         self._credit_checked = False
+        self._run_lock = threading.Lock()
 
     def _check_global(self, worst_case: float) -> None:
         spent = self.ledger.spent_usd()
@@ -234,10 +236,11 @@ class LLMClient:
 
         choice = response["choices"][0]
         message: dict[str, Any] = choice["message"]
-        run.tokens_used += prompt_tokens + completion_tokens
-        run.cost_usd += cost
-        run.calls += 1
-        run.cache_hits += int(cache_hit)
+        with self._run_lock:  # parallel agents share one RunBudget
+            run.tokens_used += prompt_tokens + completion_tokens
+            run.cost_usd += cost
+            run.calls += 1
+            run.cache_hits += int(cache_hit)
         obs.end(
             output=message,
             usage_details={"input": prompt_tokens, "output": completion_tokens},
