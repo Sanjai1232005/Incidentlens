@@ -8,6 +8,19 @@ IncidentLens replays recorded microservice failures from the [RCAEval](https://g
 
 The full plan is in [`docs/plan/`](docs/plan/1-overview.md).
 
+## Results so far
+
+**Knowledge retrieval** (60 labelled queries, 228 chunks; [full report](eval/results/retrieval.md)):
+
+| Search | Recall@5 | nDCG@10 | MRR |
+|---|---|---|---|
+| Keyword (BM25) | 0.667 | 0.620 | 0.555 |
+| Vector (bge-small) | 0.633 | 0.572 | 0.508 |
+| Hybrid (RRF) | 0.758 | 0.657 | 0.548 |
+| Hybrid + cross-encoder rerank | **0.842** | **0.730** | **0.701** |
+
+Root-cause accuracy results will appear here only after the evaluation runs.
+
 ## Local setup
 
 Requirements: [uv](https://docs.astral.sh/uv/), Docker Desktop, Node 20+.

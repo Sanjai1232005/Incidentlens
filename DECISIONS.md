@@ -100,3 +100,14 @@ Documents are chunked at `##` headings. Small sections, such as a postmortem tim
 ## 2026-12-08: 127.0.0.1 instead of localhost for Postgres
 
 Every dense search took about 5.1 s, exactly the connect timeout. On Windows `localhost` resolves to IPv6 `::1` first, but Docker publishes Postgres on IPv4 `127.0.0.1` only, so each new connection waited out the timeout. `DATABASE_URL` now uses `127.0.0.1`, and the store keeps one connection open. Dense search: 5,100 ms → about 20 ms.
+
+## 2026-12-08: Retrieval evaluation, and what it says about the Day 8 choices
+
+60 labelled queries (`eval/retrieval_queries.json`), committed in `fae2b1e` before any results were computed. The results are in `eval/results/retrieval.md`. Nothing was tuned on these queries afterwards.
+
+- **hybrid_rerank stays the default.** nDCG@10: bm25 0.620, dense 0.572, hybrid (RRF) 0.657, hybrid + rerank 0.730. Recall@5 0.667 → 0.842. Keyword and vector search fail on different kinds of query, which is why fusing them helps. Keyword search wins on symptom queries full of exact names (nDCG 0.720 vs 0.359); vector search wins on paraphrased architecture and investigation questions (0.741 vs 0.534, 0.725 vs 0.322).
+- **Reranking costs about 1.6 s per query (p50; p95 2.5 s) on CPU.** That's acceptable for an agent tool call. If latency matters later, a smaller rerank pool is the first thing to try.
+- **The context header was not supported by the evaluation.** On Day 8 it looked helpful by eye on four queries; across 60 queries it made no measurable difference (hybrid_rerank nDCG 0.730 both ways; within noise for the other modes). It's kept, since it costs nothing, but it isn't claimed as an improvement.
+- **The bge query instruction helps vector search** (dense nDCG 0.572 vs 0.501 without it). Reranking hides the difference in the full pipeline.
+- **Misses:** 6 of 60 queries had no direct answer in the top 5. Four were near misses: the right fault's postmortems came back instead of its runbook. Two were real misses (a CPU query whose top hit was a memory postmortem, and "which services are not traced").
+- Limitation: the same author (Claude) wrote the knowledge base, the queries and the labels.
