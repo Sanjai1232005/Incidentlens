@@ -313,3 +313,38 @@ Two documented deviations from BARO:
 **Tuning stops here.** With 15 incidents, one incident is 0.067, so these differences are suggestive, not significant. Another round would start fitting the prompts to these particular incidents and weaken the test-split result. The next candidate cause ("→ delay" over-prediction) is recorded rather than tuned.
 
 Spend so far: $0.44 of $4.00.
+
+## 2026-12-08: Human approval, Postgres checkpointer and the HTTP API
+
+**Approval workflow.** It is only active when `approval=True`; evaluation runs never pause. After a verified report the graph runs:
+- `propose`: in code, no LLM. It builds two typed proposals from the report: a GitHub issue and a postmortem draft.
+- `approval`: LangGraph `interrupt()`; the graph pauses.
+- `execute`: runs only the proposals a human approved.
+
+Safety, enforced in code:
+- `ActionProposal.kind` is a Literal over the allowlist, and the executor re-checks it;
+- nothing runs without an explicit approval for that proposal;
+- the approval node has no side effects, because LangGraph re-runs it on resume;
+- every request, decision and execution goes to the `approvals` audit table;
+- a failing action is recorded and doesn't hide the others.
+
+Today's executor is a dry run; Day 18 adds the real GitHub issue and postmortem actions behind the same interface.
+
+**Checkpointer.** Every compiled graph gets a checkpointer: in-memory by default, LangGraph's `AsyncPostgresSaver` for the API. `MultiAgent.resume()` rebuilds everything from the checkpoint and the evidence store, so a decision can come from a different process after a restart. On Windows, psycopg's async driver needs the selector event loop, so the API server and the database tests start on one explicitly.
+
+**API** (FastAPI):
+- `POST /investigations`
+- `GET /investigations/{id}`: status, report, verdict, pending approval, audit log, evidence index
+- `GET /investigations/{id}/stream`: SSE with history then live events; after a restart, a snapshot of the saved state
+- `GET /investigations/{id}/evidence/{eid}`: clickable citations, labelled untrusted
+- `POST /investigations/{id}/decision`
+
+Defaults that protect the budget:
+- `API_LLM_MODE=cache-only`: a running server can't spend unless set to `live`;
+- an optional `API_INVITE_CODE` guards the two spending endpoints.
+
+A decision **claims** the run (status `executing`) before any await, so two concurrent decisions can't both resume it. That's safe within one API process; several processes would need a compare-and-set in SQL.
+
+**Restart-and-resume, verified two ways:**
+1. **Automated:** `tests/integration/test_restart_resume.py`. A separate OS process runs the investigation until it pauses and exits; a fresh process resumes from Postgres with an empty fake LLM, which is never called.
+2. **Manual, on the real server:** uvicorn plus the Postgres checkpointer, a dev incident replayed from the cache. The run paused, the server process was hard-killed, and a new server showed the pending approval, accepted it, finished, and refused a second decision with 409. All 9 LLM calls were cache hits, so it cost $0.
