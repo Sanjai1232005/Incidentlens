@@ -67,3 +67,18 @@ By default the SDK turns a returned dict into indented JSON text, which is what 
 ## 2026-12-08: get_incident_context shows only what is known at "now"
 
 The manifest holds the split name and the recording's end time. Neither is something an on-call engineer would know, and the split would hint at evaluation structure. The context tool returns the services, "now", the window and baseline ranges, and the alert, and nothing else. `list_incidents` returns opaque IDs only.
+
+## 2026-12-08: Knowledge base written from measured train-split signals
+
+The plan called for LLM-assisted documents. Rather than generic SRE advice, the runbooks and postmortems are written from what the deterministic tools measure on the 45 train incidents (`eval/kb_facts.py`). Postmortem evidence tables are generated from tool output, so no number is typed by hand; only the analysis is hand-written. Writing was done in Claude Code, so no OpenRouter credit was spent.
+
+Measured findings that shaped the runbooks:
+- Every stress fault (cpu, memory, disk, socket) pushes the service's CPU up, so CPU alone does not identify a CPU fault. The second signal decides: memory up several times means memory or disk; diskio up from zero means disk; a socket count several times its baseline means socket.
+- Network faults leave CPU flat (delay) or lower it (loss). Delay adds about 200 ms to every edge touching the service. Loss adds about 1 s and halves throughput.
+- Traced error rates on edges into the faulty service stayed at 0 in all 45 train incidents, so runbooks don't tell the agent to expect them.
+
+Kept out on purpose: the benchmark only injects faults into 5 of the 11 services. The KB doesn't state this, so it can't become a shortcut that only works on this benchmark. Postmortems naturally cover only those services, which retrieval may still reflect.
+
+## 2026-12-08: Memory vs disk is a known ambiguity
+
+In 2 of 7 train disk incidents, `diskio` was not among the flagged anomalies, and memory and CPU looked exactly like a memory fault. The runbooks tell the agent to query `diskio` directly and to report the uncertainty, rather than hiding it. Expect memory/disk confusion in the evaluation's fault-type accuracy.

@@ -32,3 +32,6 @@ web/dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Knowledge-base build intermediates (regenerate with: uv run python -m eval.kb_facts)
+knowledge/_facts/
