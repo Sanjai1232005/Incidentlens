@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from incidentlens.evidence.store import Evidence, EvidenceStore
 from incidentlens.llm.client import ChatResult, LLMClient, RunBudget
 
+EventSink = Callable[[dict[str, Any]], None]  # receives progress events (API streaming)
 MAX_RESULT_CHARS = 12_000
 MAX_TURNS = 12
 
@@ -70,6 +71,8 @@ class RunContext:
     max_tool_calls: int
     evidence: list[Evidence] = field(default_factory=list)
     tool_calls: int = 0
+    executor: Any = None  # ActionExecutor for approved actions (approval workflow only)
+    on_event: EventSink | None = None
     _mcp_tools: list[Any] | None = None
 
     @property
@@ -102,6 +105,9 @@ class RunContext:
         self.evidence.append(ev)
         self.store.add(self.run.run_id, ev)
         obs.end(output=text, metadata={"evidence_id": ev.evidence_id, "error": ev.is_error})
+        if self.on_event is not None:
+            self.on_event({"type": "evidence", "run_id": self.run.run_id, "id": ev.evidence_id,
+                           "tool": name, "args": args, "error": ev.is_error})  # fmt: skip
         return ev
 
     async def chat(

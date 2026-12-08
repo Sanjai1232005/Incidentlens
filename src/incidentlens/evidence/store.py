@@ -7,6 +7,7 @@ shown to a human. Tables:
   investigations  one row per run (incident, agent kind, model, prompt hash, status, cost)
   evidence        one row per tool result, unique per (run_id, evidence_id)
   reports         the final report and its validation result
+  approvals       audit log of the human approval step and every action executed
 """
 
 import hashlib
@@ -45,6 +46,14 @@ CREATE TABLE IF NOT EXISTS evidence (
     content_hash  text NOT NULL,
     created_at    timestamptz NOT NULL DEFAULT now(),
     UNIQUE (run_id, evidence_id)
+);
+CREATE TABLE IF NOT EXISTS approvals (
+    id          bigserial PRIMARY KEY,
+    run_id      text NOT NULL REFERENCES investigations (run_id) ON DELETE CASCADE,
+    event       text NOT NULL,  -- requested | approved | rejected | executed | failed
+    actor       text NOT NULL,
+    detail      jsonb NOT NULL,
+    created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS reports (
     run_id          text PRIMARY KEY REFERENCES investigations (run_id) ON DELETE CASCADE,
@@ -107,6 +116,10 @@ class EvidenceStore(Protocol):
     def get(self, run_id: str) -> list[Evidence]: ...
     def finish(self, run_id: str, status: str, stats: dict[str, Any]) -> None: ...
     def save_report(self, run_id: str, report: dict[str, Any], verdict: dict[str, Any]) -> None: ...
+    def set_status(self, run_id: str, status: str) -> None: ...
+    def get_run(self, run_id: str) -> dict[str, Any] | None: ...
+    def log_approval(self, run_id: str, event: str, actor: str, detail: dict[str, Any]) -> None: ...
+    def get_approvals(self, run_id: str) -> list[dict[str, Any]]: ...
 
 
 class MemoryEvidenceStore:
@@ -114,6 +127,7 @@ class MemoryEvidenceStore:
         self.runs: dict[str, dict[str, Any]] = {}
         self.evidence: dict[str, list[Evidence]] = {}
         self.reports: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+        self.approvals: dict[str, list[dict[str, Any]]] = {}
 
     def start(self, info: RunInfo) -> None:
         if info.run_id in self.runs:
@@ -134,6 +148,29 @@ class MemoryEvidenceStore:
 
     def save_report(self, run_id: str, report: dict[str, Any], verdict: dict[str, Any]) -> None:
         self.reports[run_id] = (report, verdict)
+
+    def set_status(self, run_id: str, status: str) -> None:
+        self.runs[run_id]["status"] = status
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        run = self.runs.get(run_id)
+        if run is None:
+            return None
+        info: RunInfo = run["info"]
+        report = self.reports.get(run_id)
+        return {
+            "run_id": run_id, "incident_id": info.incident_id, "agent": info.agent,
+            "status": run["status"], "stop_reason": run.get("stop_reason"),
+            "report": report[0] if report else None, "verdict": report[1] if report else None,
+        }  # fmt: skip
+
+    def log_approval(self, run_id: str, event: str, actor: str, detail: dict[str, Any]) -> None:
+        self.approvals.setdefault(run_id, []).append(
+            {"event": event, "actor": actor, "detail": detail}
+        )
+
+    def get_approvals(self, run_id: str) -> list[dict[str, Any]]:
+        return list(self.approvals.get(run_id, []))
 
 
 class PostgresEvidenceStore:
@@ -210,3 +247,47 @@ class PostgresEvidenceStore:
                  verifier_result = EXCLUDED.verifier_result, created_at = now()""",
             (run_id, Jsonb(report), Jsonb(verdict)),
         )
+
+    def set_status(self, run_id: str, status: str) -> None:
+        sql = "UPDATE investigations SET status = %s WHERE run_id = %s"
+        self._c().execute(sql, (status, run_id))
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        row = (
+            self._c()
+            .execute(
+                """SELECT i.run_id, i.incident_id, i.agent, i.status, i.stop_reason, i.tool_calls,
+                      i.llm_calls, i.tokens, i.cost_usd, i.started_at, i.finished_at,
+                      r.report_json, r.verifier_result
+               FROM investigations i LEFT JOIN reports r USING (run_id)
+               WHERE i.run_id = %s""",
+                (run_id,),
+            )
+            .fetchone()
+        )
+        if row is None:
+            return None
+        keys = ("run_id", "incident_id", "agent", "status", "stop_reason", "tool_calls",
+                "llm_calls", "tokens", "cost_usd", "started_at", "finished_at", "report",
+                "verdict")  # fmt: skip
+        out = dict(zip(keys, row, strict=True))
+        out["cost_usd"] = float(out["cost_usd"])
+        return out
+
+    def log_approval(self, run_id: str, event: str, actor: str, detail: dict[str, Any]) -> None:
+        self._c().execute(
+            "INSERT INTO approvals (run_id, event, actor, detail) VALUES (%s, %s, %s, %s)",
+            (run_id, event, actor, Jsonb(detail)),
+        )
+
+    def get_approvals(self, run_id: str) -> list[dict[str, Any]]:
+        rows = (
+            self._c()
+            .execute(
+                "SELECT event, actor, detail, created_at FROM approvals "
+                "WHERE run_id = %s ORDER BY id",
+                (run_id,),
+            )
+            .fetchall()
+        )
+        return [{"event": e, "actor": a, "detail": d, "at": t.isoformat()} for e, a, d, t in rows]

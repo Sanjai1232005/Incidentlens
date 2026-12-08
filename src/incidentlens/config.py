@@ -31,6 +31,10 @@ class Settings(BaseSettings):
 
     mcp_token: str = ""
 
+    # HTTP API. "cache-only" (default) never spends: only cached model replies are replayed.
+    api_llm_mode: str = "cache-only"  # or "live"
+    api_invite_code: str = ""  # if set, starting runs and deciding need X-Invite-Code
+
 
 @lru_cache
 def get_settings() -> Settings:
