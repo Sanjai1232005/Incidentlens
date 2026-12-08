@@ -13,6 +13,7 @@ from mcp import Client
 
 from incidentlens.agents.prompts import FINAL_ANSWER_NUDGE
 from incidentlens.agents.single_agent import HIDDEN_TOOLS, SingleAgent
+from incidentlens.evidence.store import MemoryEvidenceStore
 from incidentlens.llm.cache import DiskCache
 from incidentlens.llm.client import LLMClient
 from incidentlens.llm.fake import FakeTransport, answer, tool_call
@@ -59,15 +60,23 @@ async def test_happy_path(tmp_path: Path, mcp: Client) -> None:
         tool_call("search_knowledge", {"query": "cpu up on one service", "k": 2}),
         answer(GOOD),
     ])  # fmt: skip
-    r = await SingleAgent(client, mcp).run(IID)
+    store = MemoryEvidenceStore()
+    r = await SingleAgent(client, mcp, store).run(IID)
 
-    assert r.stop_reason == "answered" and r.error is None
-    assert r.answer is not None and r.answer.hypotheses[0].component == "paymentservice"
+    assert r.stop_reason == "answered" and r.error is None and r.valid
+    assert r.report is not None and r.report.hypotheses[0].component == "paymentservice"
+    assert r.report.incident_id == IID
+    assert r.verdict is not None and r.verdict.errors == []
     assert [e.evidence_id for e in r.evidence] == ["E1", "E2", "E3"]
     assert [e.tool for e in r.evidence] == [
         "get_incident_context", "scan_metric_anomalies", "search_knowledge"
     ]  # fmt: skip
-    assert r.tool_calls == 2 and r.llm_calls == 3 and r.invalid_citations == []
+    assert r.tool_calls == 2 and r.llm_calls == 3
+    assert [e.evidence_id for e in store.get(r.run_id)] == ["E1", "E2", "E3"]
+    assert store.runs[r.run_id]["status"] == "completed"
+    saved_report, saved_verdict = store.reports[r.run_id]
+    assert saved_report["hypotheses"][0]["component"] == "paymentservice"
+    assert saved_verdict["valid"] is True
     assert r.cost_usd == pytest.approx(0.003)
 
     first = t.payloads[0]
@@ -82,12 +91,30 @@ async def test_happy_path(tmp_path: Path, mcp: Client) -> None:
 
 
 @pytest.mark.anyio
-async def test_citations_of_missing_evidence_are_flagged(tmp_path: Path, mcp: Client) -> None:
+async def test_invalid_citation_gets_one_repair_round(tmp_path: Path, mcp: Client) -> None:
     bad = json.loads(json.dumps(GOOD))
-    bad["hypotheses"][0]["evidence_ids"] = ["E1", "E9"]
-    client, _ = llm(tmp_path, [answer(bad)])
+    bad["hypotheses"][0]["evidence_ids"] = ["E2", "E9"]
+    scan = tool_call("scan_metric_anomalies", {"incident_id": IID})
+    client, t = llm(tmp_path, [scan, answer(bad), answer(GOOD)])
     r = await SingleAgent(client, mcp).run(IID)
-    assert r.stop_reason == "answered" and r.invalid_citations == ["E9"]
+    assert r.stop_reason == "answered" and r.repairs == 1 and r.valid
+    feedback = t.payloads[2]["messages"][-1]["content"]
+    assert "rejected by the citation check" in feedback and "E9" in feedback
+
+
+@pytest.mark.anyio
+async def test_report_still_invalid_after_repair_is_rejected(tmp_path: Path, mcp: Client) -> None:
+    bad = json.loads(json.dumps(GOOD))
+    bad["hypotheses"][0]["component"] = "notaservice"
+    scan = tool_call("scan_metric_anomalies", {"incident_id": IID})
+    store = MemoryEvidenceStore()
+    client, _ = llm(tmp_path, [scan, answer(bad), answer(bad)])
+    r = await SingleAgent(client, mcp, store).run(IID)
+    assert r.stop_reason == "invalid_report" and not r.valid
+    assert r.report is not None and r.verdict is not None
+    assert "UNKNOWN_SERVICE" in {i.code for i in r.verdict.errors}
+    assert store.runs[r.run_id]["status"] == "failed"
+    assert store.reports[r.run_id][1]["valid"] is False  # kept, but marked invalid
 
 
 @pytest.mark.anyio
@@ -108,14 +135,15 @@ async def test_tool_budget_forces_an_answer(tmp_path: Path, mcp: Client) -> None
 @pytest.mark.anyio
 async def test_invalid_answer_gets_one_retry(tmp_path: Path, mcp: Client) -> None:
     fenced = answer(f"```json\n{json.dumps(GOOD)}\n```")
-    client, t = llm(tmp_path, [answer("I think it is payment"), fenced])
+    scan = tool_call("scan_metric_anomalies", {"incident_id": IID})
+    client, t = llm(tmp_path, [scan, answer("I think it is payment"), fenced])
     r = await SingleAgent(client, mcp).run(IID)
-    assert r.stop_reason == "answered" and r.llm_calls == 2
-    assert "not valid JSON" in t.payloads[1]["messages"][-1]["content"]
+    assert r.stop_reason == "answered" and r.llm_calls == 3
+    assert "not valid JSON" in t.payloads[2]["messages"][-1]["content"]
 
     client2, _ = llm(tmp_path / "b", [answer("nope"), answer({"hypotheses": []})])
     r2 = await SingleAgent(client2, mcp).run(IID)
-    assert r2.stop_reason == "parse_error" and r2.answer is None
+    assert r2.stop_reason == "parse_error" and r2.report is None
 
 
 @pytest.mark.anyio
@@ -134,4 +162,4 @@ async def test_rerun_is_free_from_cache(tmp_path: Path, mcp: Client) -> None:
     again = await SingleAgent(client, mcp).run(IID)  # no scripted replies left
     assert t.calls == 2
     assert again.cache_hits == 2 and again.cost_usd == 0
-    assert again.answer == first.answer
+    assert again.report == first.report

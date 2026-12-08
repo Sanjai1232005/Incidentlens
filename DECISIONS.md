@@ -153,3 +153,38 @@ Single agent, dev incident inc-011f3b9b, Claude Haiku 5.5:
 The same run replayed from the cache cost $0 and took 6.7 s.
 
 At about $0.01 per single-agent run, the plan's evaluation (15 dev + 30 test incidents across the LLM configurations, plus a variance subset) fits in the budget even if multi-agent runs cost 2-3x more. This is one run, not an accuracy result; it is not reported as one.
+
+## 2026-12-08: Evidence store and citation validator
+
+**Store.** Postgres tables:
+- `investigations`: one row per run, with incident, agent, model, prompt hash, status and cost.
+- `evidence`: every tool result, unique per (run, evidence ID).
+- `reports`: the final report plus its validation result.
+
+Agents cite the short per-run IDs (E1, E2, …) they were shown. Reports that fail validation are stored too, marked invalid, so failures can be analysed rather than silently dropped.
+
+**Validator** (`evidence/validator.py`), the code half of the verifier. The incident's services and "now" come from the run's own `get_incident_context` evidence, i.e. what the agent saw through MCP.
+
+These **errors** reject the report:
+- citing an evidence ID that doesn't exist (supporting or counter evidence);
+- a hypothesis with no evidence;
+- citing a failed tool call;
+- blaming a service that isn't in the incident;
+- a timestamp after "now";
+- supporting evidence with no telemetry result (knowledge docs or the alert alone).
+
+That last rule matters: runbooks and postmortems describe *other* incidents, so they can't prove anything about this one.
+
+These **warnings** are recorded but don't reject:
+- none of the cited evidence mentions the blamed service;
+- the reasoning mentions a service name that doesn't exist;
+- duplicate hypotheses;
+- confidences out of order.
+
+They are heuristics with false positives (e.g. a correct claim backed by a metric the scan didn't name), so they inform rather than block.
+
+**Repair, not silent acceptance.** An invalid report gets exactly one repair round, with the problems listed for the agent. If it is still invalid, it is kept and marked `invalid_report`. One round, the same as the JSON retry, keeps runs comparable and bounded in cost. Day 13 adds the LLM critique and the re-plan loop on top.
+
+**Checked on real data:** the first live report (Day 10) validates with no issues. With three planted errors (an invented evidence ID, an invented service, a timestamp after now), all three are caught.
+
+**The system prompt now states the citation rules.** That changed its hash, which is fine: no evaluation has run yet. Prompts are frozen only before the test split is run.

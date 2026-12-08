@@ -33,7 +33,14 @@ When you are done, reply with ONLY a JSON object, no other text:
 "confidence": <0..1>, "evidence_ids": ["E2", "E4"], "counter_evidence_ids": [], \
 "reasoning": "<two or three sentences>"}}], "open_questions": ["..."]}}
 List 1 to 3 hypotheses, best first. Cite only evidence IDs that appear in tool results \
-you received."""
+you received. Each hypothesis must cite at least one telemetry result (metrics, logs, \
+traces, graph or SQL); knowledge results and the alert alone do not count. Use only \
+service names from the incident context, and no timestamps after "now"."""
+
+FIX_REPORT = (
+    "Your report was rejected by the citation check: {problems}. Fix these problems and "
+    "reply with ONLY the corrected JSON object. If you need more evidence, call tools first."
+)
 
 FINAL_ANSWER_NUDGE = (
     "The tool budget is used up. Reply now with ONLY the final JSON answer, using the "
