@@ -40,7 +40,9 @@ def git_state() -> tuple[str, bool]:
     def git(*a: str) -> str:
         return subprocess.run(["git", *a], capture_output=True, text=True, cwd=ROOT).stdout.strip()
 
-    return git("rev-parse", "--short", "HEAD"), bool(git("status", "--porcelain"))
+    # Result files written by earlier runs don't change the code under test.
+    dirty = git("status", "--porcelain", "--", ".", ":(exclude)eval/results")
+    return git("rev-parse", "--short", "HEAD"), bool(dirty)
 
 
 def dataset_hash(ids: list[str]) -> str:

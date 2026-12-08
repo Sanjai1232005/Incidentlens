@@ -53,3 +53,14 @@ def test_critique_becomes_warnings_on_the_right_hypothesis() -> None:
         ("PARTLY_SUPPORTED", 1), ("UNSUPPORTED_CLAIM", 2)
     ]  # fmt: skip
     assert all(i["severity"] == "warning" for i in issues)
+
+
+def test_partly_supported_does_not_replan_even_if_critic_asks() -> None:
+    """Day 15 dev: all re-plans came from 'partly'; they cost the token cap without
+    fixing a wrong fault type. Only an unsupported ('no') top claim re-plans now."""
+    c = Critique(
+        claims=[ClaimCheck(hypothesis=1, supported="partly", problem="no throughput check")],
+        gaps=["compare throughput"],
+        decision="replan",
+    )
+    assert not should_replan(c, replans=0, tools_left=5)

@@ -53,6 +53,7 @@ from incidentlens.config import get_settings
 from incidentlens.evidence.store import EvidenceStore, MemoryEvidenceStore, RunInfo
 from incidentlens.evidence.validator import validate_report
 from incidentlens.llm.client import BudgetExceededError, LLMClient, LLMError, RunBudget
+from incidentlens.llm.schema import response_format
 
 AGENT = "multi_agent"
 SPECIALIST_TOOLS: dict[str, set[str]] = {
@@ -142,7 +143,9 @@ def build_graph(ctx: RunContext, per_specialist_calls: int = 2) -> Any:
             {"role": "user", "content": user},
         ]
         for attempt in range(2):
-            res = await ctx.chat("planner", messages, max_tokens=1500)
+            res = await ctx.chat(
+                "planner", messages, max_tokens=1500, response_format=response_format(Plan)
+            )
             try:
                 plan = Plan.model_validate(extract_json(res.content))
                 return {"plan": plan.model_dump()}
@@ -226,7 +229,10 @@ def build_graph(ctx: RunContext, per_specialist_calls: int = 2) -> Any:
                 {"role": "user", "content": P.FIX_REPORT.format(problems=state["feedback"])},
             ]
         for attempt in range(2):
-            res = await ctx.chat("synthesizer", messages, max_tokens=2000)
+            res = await ctx.chat(
+                "synthesizer", messages, max_tokens=2500,
+                response_format=response_format(AgentAnswer),
+            )  # fmt: skip
             try:
                 answer = AgentAnswer.model_validate(extract_json(res.content))
                 return {"answer": answer.model_dump()}

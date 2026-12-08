@@ -185,6 +185,7 @@ class LLMClient:
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | None = None,
         max_tokens: int = 2000,
+        response_format: dict[str, Any] | None = None,
     ) -> ChatResult:
         # Snapshot the conversation: callers keep appending to their list, and the payload,
         # the cache key and the trace must show exactly what was sent in this call.
@@ -197,6 +198,8 @@ class LLMClient:
         }
         if self.reasoning_effort:
             payload["reasoning"] = {"effort": self.reasoning_effort}
+        if response_format:  # structured output: the reply must match this JSON schema
+            payload["response_format"] = response_format
         if tools:
             payload["tools"] = tools
             if tool_choice:
@@ -281,6 +284,7 @@ class LLMClient:
                 return self.chat(
                     run, node, messages, tools=tools, tool_choice=tool_choice,
                     max_tokens=min(max_tokens * 2, MAX_OUTPUT_RETRY),
+                    response_format=response_format,
                 )  # fmt: skip
         return ChatResult(
             message, prompt_tokens, completion_tokens, cost, cache_hit, latency_ms,

@@ -110,10 +110,18 @@ class RunContext:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         max_tokens: int = 2000,
+        response_format: dict[str, Any] | None = None,
     ) -> ChatResult:
         """LLM call in a worker thread, so parallel graph branches really run in parallel."""
         return await anyio.to_thread.run_sync(
-            lambda: self.llm.chat(self.run, node, messages, tools=tools, max_tokens=max_tokens)
+            lambda: self.llm.chat(
+                self.run,
+                node,
+                messages,
+                tools=tools,
+                max_tokens=max_tokens,
+                response_format=response_format,
+            )
         )
 
 

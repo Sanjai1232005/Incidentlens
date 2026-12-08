@@ -6,9 +6,9 @@
    the evidence actually show what is claimed? This catches claims that cite real
    evidence which says something else, which code cannot check.
 
-The decision to re-plan is made in code, from the critique: only when the critique asks
-for it (or the top hypothesis is unsupported), names concrete gaps, and rounds and tool
-budget remain. A critic that fails never blocks a run: its result is recorded as
+The decision to re-plan is made in code, from the critique: only when the top hypothesis
+is rated unsupported, the critique names concrete gaps, and rounds and tool budget
+remain. A critic that fails never blocks a run: its result is recorded as
 unavailable and the report stands on the code checks.
 """
 
@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 from incidentlens.agents import prompts as P
 from incidentlens.agents.runtime import RunContext, extract_json
 from incidentlens.agents.schemas import RCAReport
+from incidentlens.llm.schema import response_format
 
 MAX_REPLANS = 2
 EVIDENCE_CHARS = 3000  # per cited evidence item shown to the critic
@@ -31,12 +32,17 @@ class ClaimCheck(BaseModel):
     problem: str = ""
 
 
-class Critique(BaseModel):
+class CritiqueReply(BaseModel):
+    """What the critic returns (also its structured-output schema)."""
+
     claims: list[ClaimCheck] = []
     gaps: list[str] = Field(default=[], max_length=3)
     decision: Literal["accept", "replan"] = "accept"
     summary: str = ""
-    available: bool = True
+
+
+class Critique(CritiqueReply):
+    available: bool = True  # False when the critic's reply could not be used
 
 
 def critic_input(report: RCAReport, ctx: RunContext) -> str:
@@ -72,10 +78,12 @@ async def critique(ctx: RunContext, report: RCAReport) -> Critique:
         {"role": "user", "content": critic_input(report, ctx)},
     ]
     for attempt in range(2):
-        res = await ctx.chat("verifier", messages, max_tokens=1500)
+        res = await ctx.chat(
+            "verifier", messages, max_tokens=2500, response_format=response_format(CritiqueReply)
+        )
         try:
-            c = Critique.model_validate(extract_json(res.content))
-            return c.model_copy(update={"available": True})
+            reply = CritiqueReply.model_validate(extract_json(res.content))
+            return Critique(**reply.model_dump(), available=True)
         except (ValueError, ValidationError) as e:
             if attempt:
                 break
@@ -91,8 +99,12 @@ def top_supported(c: Critique) -> str | None:
 
 
 def should_replan(c: Critique, replans: int, tools_left: int) -> bool:
-    wants = c.decision == "replan" or top_supported(c) == "no"
-    return c.available and wants and bool(c.gaps) and replans < MAX_REPLANS and tools_left > 0
+    """Re-plan only when the top hypothesis is rated unsupported ("no"). On the Day 15 dev
+    run, every re-plan came from "partly" ratings; they never changed a wrong fault type,
+    and they caused all three token-cap failures. "Partly" is now accepted and recorded
+    as a warning."""
+    unsupported = top_supported(c) == "no"
+    return c.available and unsupported and bool(c.gaps) and replans < MAX_REPLANS and tools_left > 0
 
 
 def critique_issues(c: Critique) -> list[dict[str, Any]]:
