@@ -19,7 +19,13 @@ The full plan is in [`docs/plan/`](docs/plan/1-overview.md).
 | Hybrid (RRF) | 0.758 | 0.657 | 0.548 |
 | Hybrid + cross-encoder rerank | **0.842** | **0.730** | **0.701** |
 
-Root-cause accuracy results will appear here only after the evaluation runs.
+**Root-cause analysis**, dev split (15 incidents; iteration set, not the final test numbers; [summary](eval/results/summary.md)):
+
+| Config | AC@1 | AC@3 | Avg@5 | Fault type @1 | $/run |
+|---|---|---|---|---|---|
+| C0 statistical baseline (BARO-style) | 0.400 | 1.000 | 0.853 | 0.333 | $0 |
+
+LLM configurations (single agent, multi-agent + verifier) will be added from completed runs only. Final numbers come from one frozen run on the 30-incident test split.
 
 ## Local setup
 

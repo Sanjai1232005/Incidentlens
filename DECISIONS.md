@@ -241,3 +241,36 @@ Changes:
 `analyze_traces` gave different output in different processes. Two services tied on self-time ratio (1.0), and without a tie-breaker their order followed DuckDB's row order. Different tool output means a different prompt, which defeats the disk cache and makes reruns non-reproducible. Every sort in the telemetry tools now breaks ties by service, metric or template name, and the graph SQL orders by caller and callee too. Verified:
 - all 25 outputs (5 tools × 5 incidents) are byte-identical across 3 processes;
 - dev rankings are unchanged from Day 4 (metrics 13/15 top-1, edges 13/15 top-1).
+
+## 2026-12-08: Evaluation harness
+
+`uv run python -m eval.run_eval --config C0|C1|C2 --split dev|test` runs one configuration on one split. Every config produces the same `Prediction`, so all are scored the same way.
+
+**Metrics:**
+- RCAEval accuracy: AC@1, AC@3, Avg@5;
+- fault type: Fault@1, and Joint@1 (service and fault both right);
+- groundedness: report valid by code checks, share of citations that exist, unknown-service mentions, and the critic's rating of the top hypothesis (C2);
+- completion, cost (total, per run, per correct diagnosis), tokens, LLM and tool calls, truncated calls, latency p50/p95.
+
+Results go to `eval/results/<config>_<split>_<time>.{json,md}` (committed) and to the Postgres tables `eval_runs` / `eval_results`. `eval/results/summary.md` keeps the latest complete run per config and split.
+
+**Integrity, enforced in code:**
+- Answers are opened only after every prediction exists.
+- LLM configs need `--live` (paid) or `--cache-only` ($0; any uncached request fails instead of spending).
+- `--max-cost` (default $0.50) stops a run before the next incident.
+- The test split needs `--final` **and** a clean git tree, and its telemetry isn't downloaded yet.
+- Each record carries the git SHA (with a dirty flag), prompt hash, model, reasoning effort and dataset hash.
+- Partial runs (`--limit`, `--incidents`) are marked and left out of the summary.
+- An AI failure in one incident is recorded as `llm_error` and the evaluation continues.
+
+Results are committed only from clean commits. The first C0 run, made before the harness was committed, was discarded and re-run at `185dca6`, with identical numbers.
+
+## 2026-12-08: C0 baseline is BARO's RobustScorer, honestly reported
+
+C0 is `telemetry/baseline.py`: for each metric, the maximum over the incident window of |x − baseline median| / baseline IQR (scale 1 when the IQR is 0, the scikit-learn RobustScaler convention). Services are ranked by their best metric.
+
+Two documented deviations from BARO:
+- the incident-clock window replaces BARO's change-point detection, so every method sees the same data;
+- a minimal rule maps the top metric to a fault type, since BARO ranks services only.
+
+**Dev result:** AC@1 0.40, AC@3 1.00, Avg@5 0.853, Fault@1 0.333. Redis ranks first in 7 of 15 dev incidents, because max-over-IQR favours spiky metrics with large raw units (redis disk I/O). That's a known weakness of the method, so C0 was not tuned to hide it. For contrast, the median/MAD metric scan the agents use ranks the true service first in 13 of 15 dev incidents; that's a tool measurement, not a configuration result.
