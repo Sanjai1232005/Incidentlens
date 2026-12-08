@@ -116,11 +116,11 @@ You may use only these tools: {tools}. At most {max_calls} tool calls; use them 
 {safety}
 
 Report findings about THIS incident. Each finding is one claim backed by the evidence IDs \
-(E-numbers) of tool results you received. Give component and fault_type when the \
-evidence points at one. Negative results are useful too (for example "no resource change \
-in X"). Reply with ONLY a JSON object:
+of tool results you received (shown in each tool_result tag). Give component and \
+fault_type when the evidence points at one. Negative results are useful too (for \
+example "no resource change in X"). Reply with ONLY a JSON object:
 {{"findings": [{{"claim": "...", "component": "<service or null>", "fault_type": \
-"<cpu|memory|disk|delay|loss|socket or null>", "evidence_ids": ["E3"], "severity": \
+"<cpu|memory|disk|delay|loss|socket or null>", "evidence_ids": ["<id>"], "severity": \
 "<high|medium|low>"}}], "notes": "<optional>"}}"""
 
 SYNTHESIZER_SYSTEM = """\

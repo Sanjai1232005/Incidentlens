@@ -6,6 +6,7 @@ actually given. The synthetic incident (conftest.data_dir) has a CPU fault in
 paymentservice.
 """
 
+import random
 import re
 import threading
 import time
@@ -53,7 +54,7 @@ def role_of(payload: dict[str, Any]) -> str:
 
 def last_evidence_id(payload: dict[str, Any]) -> str:
     text = " ".join(str(m.get("content") or "") for m in payload["messages"])
-    ids: list[str] = re.findall(r'evidence_id="(E\d+)"', text)
+    ids: list[str] = re.findall(r'evidence_id="([EMLT]\d+)"', text)
     return ids[-1]
 
 
@@ -70,7 +71,7 @@ def specialist_default(payload: dict[str, Any]) -> dict[str, Any]:
 
 def synth_default(payload: dict[str, Any]) -> dict[str, Any]:
     user = payload["messages"][1]["content"]
-    scan = re.search(r"(E\d+): scan_metric_anomalies", user)
+    scan = re.search(r"([EMLT]\d+): scan_metric_anomalies", user)
     eid = scan.group(1) if scan else "E1"
     return answer({"hypotheses": [{"component": "paymentservice", "fault_type": "cpu",
                    "confidence": 0.8, "evidence_ids": [eid], "reasoning": "cpu up"}]})  # fmt: skip
@@ -79,9 +80,15 @@ def synth_default(payload: dict[str, Any]) -> dict[str, Any]:
 class RoleTransport:
     """Replies by role; per-role overrides are consumed in order, then defaults apply."""
 
-    def __init__(self, overrides: dict[str, list[Reply]] | None = None, delay: float = 0) -> None:
+    def __init__(
+        self,
+        overrides: dict[str, list[Reply]] | None = None,
+        delay: float = 0,
+        jitter: float = 0,
+    ) -> None:
         self.overrides = {k: list(v) for k, v in (overrides or {}).items()}
         self.delay = delay
+        self.jitter = jitter
         self.calls: list[str] = []
         self.payloads: list[dict[str, Any]] = []
         self._lock = threading.Lock()
@@ -95,6 +102,8 @@ class RoleTransport:
             reply = queue.pop(0) if queue else None
         if self.delay and role in SPECIALIST_TOOLS:
             time.sleep(self.delay)
+        if self.jitter:
+            time.sleep(random.uniform(0, self.jitter))  # shuffle parallel completion order
         if reply is None:
             reply = {"planner": lambda p: answer(PLAN), "synthesizer": synth_default}.get(
                 role, specialist_default
@@ -131,7 +140,10 @@ async def test_end_to_end(tmp_path: Path, mcp: Client) -> None:
     tools = [e.tool for e in r.evidence]
     assert tools[:2] == ["get_incident_context", "find_similar_incidents"]
     assert sorted(tools[2:]) == ["analyze_traces", "scan_metric_anomalies", "summarize_logs"]
-    assert [e.evidence_id for e in r.evidence] == ["E1", "E2", "E3", "E4", "E5"]
+    ids = {e.tool: e.evidence_id for e in r.evidence}
+    assert (ids["get_incident_context"], ids["find_similar_incidents"]) == ("E1", "E2")
+    assert ids["scan_metric_anomalies"] == "M1" and ids["summarize_logs"] == "L1"
+    assert ids["analyze_traces"] == "T1"  # one ID series per investigator
     assert r.tool_calls == 4  # similar incidents + one per investigator (context not counted)
     assert sorted(t.calls) == sorted(["planner", "synthesizer"] + 2 * ["metrics", "logs", "traces"])
     assert r.llm_calls == 8 and r.cost_usd == pytest.approx(0.008)
@@ -224,3 +236,19 @@ async def test_run_budget_ends_cleanly(tmp_path: Path, mcp: Client) -> None:
     t = RoleTransport()
     r = await MultiAgent(llm(tmp_path, t), mcp, max_tokens=800).run(IID)
     assert r.stop_reason == "budget" and "cap" in (r.error or "")
+
+
+@pytest.mark.anyio
+async def test_rerun_is_identical_and_free_despite_parallel_timing(
+    tmp_path: Path, mcp: Client
+) -> None:
+    """Evidence IDs must not depend on which parallel branch finishes first; otherwise
+    prompts differ between runs and the disk cache (and CI on cached replies) breaks."""
+    first_t = RoleTransport(jitter=0.05)
+    client = llm(tmp_path, first_t)
+    first = await MultiAgent(client, mcp).run(IID)
+    client.transport = RoleTransport(jitter=0.05)
+    again = await MultiAgent(client, mcp).run(IID)
+    assert again.cache_hits == again.llm_calls == first.llm_calls
+    assert client.transport.calls == []
+    assert again.cost_usd == 0 and again.report == first.report

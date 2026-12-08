@@ -81,15 +81,24 @@ class RunContext:
             self._mcp_tools = list((await self.mcp.list_tools()).tools)
         return self._mcp_tools
 
-    async def call_tool(self, name: str, args: dict[str, Any], count: bool = True) -> Evidence:
-        """Run one MCP tool and store its result as the next evidence ID."""
+    def _next_id(self, prefix: str) -> str:
+        n = sum(1 for e in self.evidence if e.evidence_id.rstrip("0123456789") == prefix)
+        return f"{prefix}{n + 1}"
+
+    async def call_tool(
+        self, name: str, args: dict[str, Any], count: bool = True, prefix: str = "E"
+    ) -> Evidence:
+        """Run one MCP tool and store its result as the next evidence ID in `prefix`'s
+        series. Parallel agents use their own prefix (M, L, T), so the IDs an agent sees
+        never depend on how the parallel branches interleave: runs stay reproducible and
+        cacheable."""
         if count:
             self.tool_calls += 1  # reserve before awaiting, so parallel agents can't overrun
         obs = self.llm.tracer.start_tool(self.run.run_id, name, args)
         r = await self.mcp.call_tool(name, args)
         text = "".join(getattr(c, "text", "") for c in r.content)[:MAX_RESULT_CHARS]
         # No await between numbering and appending: IDs stay unique under asyncio concurrency.
-        ev = Evidence(f"E{len(self.evidence) + 1}", name, args, text, bool(r.is_error))
+        ev = Evidence(self._next_id(prefix), name, args, text, bool(r.is_error))
         self.evidence.append(ev)
         self.store.add(self.run.run_id, ev)
         obs.end(output=text, metadata={"evidence_id": ev.evidence_id, "error": ev.is_error})
@@ -118,6 +127,7 @@ async def tool_loop[T](
     parse: Callable[[Any], T],
     final_nudge: str,
     fix_json: str,
+    prefix: str = "E",
 ) -> tuple[T, list[str]]:
     """Returns the parsed answer and the evidence IDs this agent produced."""
     tools = to_openai_tools(await ctx.mcp_tools(), allowed_tools)
@@ -146,7 +156,7 @@ async def tool_loop[T](
                         args = json.loads(fn.get("arguments") or "{}")
                     except json.JSONDecodeError:
                         args = {}
-                    ev = await ctx.call_tool(fn["name"], args)
+                    ev = await ctx.call_tool(fn["name"], args, prefix=prefix)
                     mine.append(ev.evidence_id)
                     content = wrap(ev)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})

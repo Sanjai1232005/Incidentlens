@@ -63,6 +63,7 @@ DEFAULT_PLAN = Plan(
     ],
     rationale="default plan (planner output unusable)",
 )
+ID_PREFIX = {"metrics": "M", "logs": "L", "traces": "T"}  # triage keeps E1, E2
 SPECIALIST_NUDGE = (
     "Your tool budget is used up. Reply now with ONLY the JSON findings, using the "
     "evidence you already have."
@@ -87,6 +88,11 @@ class State(TypedDict, total=False):
     feedback: str
     status: str  # repairing | answered | invalid_report | parse_error
     task: dict[str, Any]  # only in an investigator's Send payload
+
+
+def evidence_order(e: Any) -> tuple[int, int]:
+    prefix = e.evidence_id.rstrip("0123456789")
+    return ("EMLT".find(prefix), int(e.evidence_id[len(prefix) :]))
 
 
 def parse_specialist(obj: Any) -> SpecialistReport:
@@ -161,7 +167,7 @@ def build_graph(ctx: RunContext, per_specialist_calls: int = 3) -> Any:
         try:
             report, _ = await tool_loop(
                 ctx, node, system, user, allowed, per_specialist_calls,
-                parse_specialist, SPECIALIST_NUDGE, P.FIX_JSON,
+                parse_specialist, SPECIALIST_NUDGE, P.FIX_JSON, ID_PREFIX[task.specialist],
             )  # fmt: skip
         except LoopError as e:
             return {"notes": [f"{node}: {e}"]}
@@ -175,16 +181,19 @@ def build_graph(ctx: RunContext, per_specialist_calls: int = 3) -> Any:
         return {"findings": findings, "notes": notes}
 
     async def synthesizer(state: State) -> State:
+        # Fixed order (not arrival order), so the prompt is identical across reruns.
         index = "\n".join(
             f"{e.evidence_id}: {e.tool} {json.dumps(e.args, separators=(',', ':'))}"
             + (" (failed)" if e.is_error else "")
-            for e in ctx.evidence
+            for e in sorted(ctx.evidence, key=evidence_order)
         )
+        findings = sorted(state.get("findings", []), key=lambda f: f["specialist"])
+        notes = sorted(state.get("notes", []))
         user = (
             f"Incident {state['incident_id']}.\n{wrap(ctx.evidence[0])}\n\n"
             f"Plan:\n{json.dumps(state['plan'], indent=1)}\n\n"
-            f"Findings:\n{json.dumps(state.get('findings', []), indent=1)}\n\n"
-            f"Investigator notes: {json.dumps(state.get('notes', []))}\n\n"
+            f"Findings:\n{json.dumps(findings, indent=1)}\n\n"
+            f"Investigator notes: {json.dumps(notes)}\n\n"
             f"Evidence index:\n{index}"
         )
         messages: list[dict[str, Any]] = [

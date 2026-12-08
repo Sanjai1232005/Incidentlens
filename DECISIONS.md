@@ -188,3 +188,24 @@ They are heuristics with false positives (e.g. a correct claim backed by a metri
 **Checked on real data:** the first live report (Day 10) validates with no issues. With three planted errors (an invented evidence ID, an invented service, a timestamp after now), all three are caught.
 
 **The system prompt now states the citation rules.** That changed its hash, which is fine: no evaluation has run yet. Prompts are frozen only before the test split is run.
+
+## 2026-12-08: Multi-agent workflow (LangGraph)
+
+Flow: `triage → planner → [metrics | logs | traces] in parallel (Send) → synthesizer → validate`, with one repair round from validate back to the synthesizer.
+- **Triage has no LLM.** It fetches the incident context and `find_similar_incidents` through MCP, which saves a model call.
+- **Planner:** if its JSON is unusable twice, a default plan (all three investigators) keeps the run alive.
+- **Investigators each get only their own tools,** offered and enforced: a call to any other tool is refused, not run. Each has at most 3 calls, inside the run's overall cap of 12 (the same as the single agent). Malformed individual findings are dropped rather than failing the investigator, and one failing investigator doesn't stop the run.
+- **The synthesizer sees the findings and an evidence index, not the raw tool outputs.** This compression is the design difference from the single agent.
+
+**Parallelism.** LLM calls run in worker threads, because the client's HTTP call blocks. Without that, the "parallel" branches would run one after another. A test with 0.4 s fake calls proves real concurrency, and run-budget updates are now lock-protected.
+
+**Reproducibility fix.** Evidence IDs were first numbered in arrival order, so with parallel investigators the IDs (and therefore every later prompt) depended on timing: reruns missed the disk cache, which would break the planned CI smoke test on cached replies. Each investigator now has its own ID series (triage `E1, E2`; metrics `M1…`; logs `L1…`; traces `T1…`), and the synthesizer's inputs are sorted. A test reruns with random per-call delays and requires 100% cache hits. With the old numbering forced back on, that test failed 3 of 4 times, so it does detect the bug.
+
+**First live run** (dev inc-011f3b9b, before the ID fix):
+- 17 LLM calls, 9 tool calls, 88K tokens, **$0.0154**, 55 s;
+- valid report with no issues;
+- emailservice / delay at 0.55 (truth: loss): the same miss as the single agent ($0.0074, 32 s).
+
+The traces investigator explicitly checked throughput and found it unchanged (26.5 → 25.8 calls/min); loss usually halves throughput in the train incidents. So this miss is driven by the data, not by the workflow: good material for the failure analysis.
+
+Multi-agent cost about 2.1x the single agent and was slower despite parallelism, because each investigator makes several calls in sequence. These are single-run observations, not results.
