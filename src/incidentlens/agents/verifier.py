@@ -72,7 +72,7 @@ async def critique(ctx: RunContext, report: RCAReport) -> Critique:
         {"role": "user", "content": critic_input(report, ctx)},
     ]
     for attempt in range(2):
-        res = await ctx.chat("verifier", messages, max_tokens=800)
+        res = await ctx.chat("verifier", messages, max_tokens=1500)
         try:
             c = Critique.model_validate(extract_json(res.content))
             return c.model_copy(update={"available": True})

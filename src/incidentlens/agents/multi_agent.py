@@ -142,7 +142,7 @@ def build_graph(ctx: RunContext, per_specialist_calls: int = 2) -> Any:
             {"role": "user", "content": user},
         ]
         for attempt in range(2):
-            res = await ctx.chat("planner", messages, max_tokens=800)
+            res = await ctx.chat("planner", messages, max_tokens=1500)
             try:
                 plan = Plan.model_validate(extract_json(res.content))
                 return {"plan": plan.model_dump()}
@@ -226,7 +226,7 @@ def build_graph(ctx: RunContext, per_specialist_calls: int = 2) -> Any:
                 {"role": "user", "content": P.FIX_REPORT.format(problems=state["feedback"])},
             ]
         for attempt in range(2):
-            res = await ctx.chat("synthesizer", messages, max_tokens=1500)
+            res = await ctx.chat("synthesizer", messages, max_tokens=2000)
             try:
                 answer = AgentAnswer.model_validate(extract_json(res.content))
                 return {"answer": answer.model_dump()}

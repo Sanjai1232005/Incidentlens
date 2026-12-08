@@ -109,7 +109,7 @@ class RunContext:
         node: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
-        max_tokens: int = 1500,
+        max_tokens: int = 2000,
     ) -> ChatResult:
         """LLM call in a worker thread, so parallel graph branches really run in parallel."""
         return await anyio.to_thread.run_sync(

@@ -30,6 +30,7 @@ from incidentlens.llm.tracing import Tracer
 
 RETRY_STATUS = {408, 429, 500, 502, 503, 504}
 CHARS_PER_TOKEN = 3.0  # deliberately pessimistic estimate for the pre-call budget check
+MAX_OUTPUT_RETRY = 8000  # a truncated call is retried with doubled room up to this
 
 
 class LLMError(RuntimeError):
@@ -52,6 +53,7 @@ class RunBudget:
     cost_usd: float = 0.0
     calls: int = 0
     cache_hits: int = 0
+    truncated: int = 0  # calls cut off at the output limit with no usable answer
 
 
 @dataclass(frozen=True)
@@ -140,6 +142,7 @@ class LLMClient:
         budget_usd: float,
         min_credit_usd: float = 0.0,
         credit_check: Callable[[], float] | None = None,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.transport = transport
         self.ledger = ledger
@@ -152,6 +155,7 @@ class LLMClient:
         self._credit_check = credit_check
         self._credit_checked = False
         self._run_lock = threading.Lock()
+        self.reasoning_effort = reasoning_effort
 
     def _check_global(self, worst_case: float) -> None:
         spent = self.ledger.spent_usd()
@@ -172,7 +176,7 @@ class LLMClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | None = None,
-        max_tokens: int = 1500,
+        max_tokens: int = 2000,
     ) -> ChatResult:
         # Snapshot the conversation: callers keep appending to their list, and the payload,
         # the cache key and the trace must show exactly what was sent in this call.
@@ -183,6 +187,8 @@ class LLMClient:
             "max_tokens": max_tokens,
             "temperature": 0,
         }
+        if self.reasoning_effort:
+            payload["reasoning"] = {"effort": self.reasoning_effort}
         if tools:
             payload["tools"] = tools
             if tool_choice:
@@ -212,6 +218,7 @@ class LLMClient:
         prompt_tokens = int(usage.get("prompt_tokens", 0))
         completion_tokens = int(usage.get("completion_tokens", 0))
         cached_prompt = int((usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0))
+        reasoning = int((usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)
         reported = usage.get("cost")
         cost = 0.0 if cache_hit else (
             float(reported) if reported is not None
@@ -229,6 +236,8 @@ class LLMClient:
                 latency_ms=latency_ms,
                 cache_hit=cache_hit,
                 request_hash=key,
+                reasoning_tokens=reasoning,
+                finish_reason=response["choices"][0].get("finish_reason"),
             )
         )
         if not cache_hit:
@@ -245,8 +254,29 @@ class LLMClient:
             output=message,
             usage_details={"input": prompt_tokens, "output": completion_tokens},
             cost_details={"total": cost},
-            metadata={"cache_hit": cache_hit, "latency_ms": latency_ms, "request_hash": key[:16]},
+            metadata={
+                "cache_hit": cache_hit,
+                "latency_ms": latency_ms,
+                "request_hash": key[:16],
+                "finish_reason": choice.get("finish_reason"),
+                "reasoning_tokens": reasoning,
+            },
         )
+        truncated = (
+            choice.get("finish_reason") == "length"
+            and not (message.get("content") or "").strip()
+            and not message.get("tool_calls")
+        )
+        if truncated:
+            with self._run_lock:
+                run.truncated += 1
+            if max_tokens < MAX_OUTPUT_RETRY:
+                # Reasoning used the whole output limit before any answer. Retry once with
+                # twice the room; all budget checks apply again.
+                return self.chat(
+                    run, node, messages, tools=tools, tool_choice=tool_choice,
+                    max_tokens=min(max_tokens * 2, MAX_OUTPUT_RETRY),
+                )  # fmt: skip
         return ChatResult(
             message, prompt_tokens, completion_tokens, cost, cache_hit, latency_ms,
             choice.get("finish_reason"),
@@ -265,4 +295,5 @@ def default_client(settings: Settings | None = None) -> LLMClient:
         budget_usd=s.llm_budget_usd,
         min_credit_usd=s.llm_min_credit_usd,
         credit_check=transport.credit_remaining,
+        reasoning_effort=s.llm_reasoning_effort if s.llm_reasoning_effort != "default" else None,
     )

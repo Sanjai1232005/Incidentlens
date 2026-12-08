@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     prompt_tokens        integer NOT NULL,
     completion_tokens    integer NOT NULL,
     cached_prompt_tokens integer NOT NULL DEFAULT 0,
+    reasoning_tokens     integer NOT NULL DEFAULT 0,
+    finish_reason        text,
     cost_usd             numeric(12, 8) NOT NULL,
     latency_ms           integer NOT NULL,
     cache_hit            boolean NOT NULL,
@@ -25,6 +27,8 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     created_at           timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS llm_calls_run_id ON llm_calls (run_id);
+ALTER TABLE llm_calls ADD COLUMN IF NOT EXISTS reasoning_tokens integer NOT NULL DEFAULT 0;
+ALTER TABLE llm_calls ADD COLUMN IF NOT EXISTS finish_reason text;
 """
 
 
@@ -40,6 +44,8 @@ class CallRecord:
     latency_ms: int
     cache_hit: bool
     request_hash: str
+    reasoning_tokens: int = 0
+    finish_reason: str | None = None
 
 
 class Ledger(Protocol):
@@ -89,12 +95,13 @@ class PostgresLedger:
     def record(self, rec: CallRecord) -> None:
         self._connection().execute(
             """INSERT INTO llm_calls (run_id, node, model, prompt_tokens, completion_tokens,
-                 cached_prompt_tokens, cost_usd, latency_ms, cache_hit, request_hash)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                 cached_prompt_tokens, cost_usd, latency_ms, cache_hit, request_hash,
+                 reasoning_tokens, finish_reason)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (
                 rec.run_id, rec.node, rec.model, rec.prompt_tokens, rec.completion_tokens,
                 rec.cached_prompt_tokens, rec.cost_usd, rec.latency_ms, rec.cache_hit,
-                rec.request_hash,
+                rec.request_hash, rec.reasoning_tokens, rec.finish_reason,
             ),
         )  # fmt: skip
 

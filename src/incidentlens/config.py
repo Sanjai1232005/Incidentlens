@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     llm_model: str = "anthropic/claude-haiku-5.5"
+    # Haiku 5.5 reasons by default at "medium" effort (about half the output limit), and
+    # reasoning counts inside max_tokens. One explicit effort for every call keeps runs
+    # comparable and leaves room for the answer. One of: none, low, medium, high.
+    llm_reasoning_effort: str = "low"
 
     # Budget guard. The project ledger (llm_calls) may never exceed llm_budget_usd, and
     # no call starts if OpenRouter reports less than llm_min_credit_usd left.

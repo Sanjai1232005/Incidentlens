@@ -261,3 +261,61 @@ def test_request_is_a_snapshot_of_the_conversation(tmp_path: Path) -> None:
     client.chat(RunBudget("r", 10_000), "n", convo)
     convo.append({"role": "user", "content": "later"})
     assert transport.payloads[0]["messages"] == [{"role": "user", "content": "first"}]
+
+
+# --- reasoning and truncation -----------------------------------------------------------
+
+EMPTY_CUTOFF = {"role": "assistant", "content": ""}
+
+
+def _truncate_first(transport: FakeTransport) -> None:
+    """Make the first reply look like reasoning that ate the whole output limit."""
+    original = transport.complete
+
+    def complete(payload: dict[str, Any]) -> dict[str, Any]:
+        r = original(payload)
+        if transport.calls == 1:
+            r["choices"][0]["finish_reason"] = "length"
+            r["usage"]["completion_tokens_details"] = {"reasoning_tokens": payload["max_tokens"]}
+        return r
+
+    transport.complete = complete  # type: ignore[method-assign]
+
+
+def test_reasoning_effort_is_sent_and_part_of_the_cache_key(tmp_path: Path) -> None:
+    client, transport, _ = make(tmp_path, [answer("a"), answer("b")])
+    client.reasoning_effort = "low"
+    client.chat(RunBudget("r", 10_000), "n", MSGS)
+    assert transport.payloads[0]["reasoning"] == {"effort": "low"}
+    client.reasoning_effort = "medium"
+    client.chat(RunBudget("r", 10_000), "n", MSGS)  # different effort -> not a cache hit
+    assert transport.calls == 2
+
+
+def test_empty_truncated_reply_is_retried_with_more_room(tmp_path: Path) -> None:
+    client, transport, ledger = make(tmp_path, [EMPTY_CUTOFF, answer("done")])
+    _truncate_first(transport)
+    run = RunBudget("r", 50_000)
+    res = client.chat(run, "n", MSGS, max_tokens=800)
+    assert res.content == "done"
+    assert [p["max_tokens"] for p in transport.payloads] == [800, 1600]
+    assert run.truncated == 1 and run.calls == 2
+    assert ledger.records[0].finish_reason == "length"
+    assert ledger.records[0].reasoning_tokens == 800  # the wasted thinking is on record
+
+
+def test_truncation_retry_is_bounded(tmp_path: Path) -> None:
+    replies = [EMPTY_CUTOFF] * 3
+
+    client, transport, _ = make(tmp_path, replies)
+    original = transport.complete
+
+    def always_cut(payload: dict[str, Any]) -> dict[str, Any]:
+        r = original(payload)
+        r["choices"][0]["finish_reason"] = "length"
+        return r
+
+    transport.complete = always_cut  # type: ignore[method-assign]
+    res = client.chat(RunBudget("r", 100_000), "n", MSGS, max_tokens=3000)
+    assert [p["max_tokens"] for p in transport.payloads] == [3000, 6000, 8000]
+    assert res.content == "" and res.finish_reason == "length"  # caller sees the failure
