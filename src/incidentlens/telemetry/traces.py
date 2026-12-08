@@ -99,7 +99,8 @@ def analyze_traces(incident: Incident, top_k: int = 8) -> dict[str, Any]:
                 "score": round(score, 2),
             }
         )
-    edge_out.sort(key=lambda e: e["score"], reverse=True)
+    # Ties are broken by name so the output never depends on row order (reproducibility).
+    edge_out.sort(key=lambda e: (-e["score"], e["caller"], e["callee"]))
 
     selfs: dict[str, dict[bool, float]] = {}
     for service, in_window, self_p90, _ in self_rows:
@@ -114,7 +115,9 @@ def analyze_traces(incident: Incident, top_k: int = 8) -> dict[str, Any]:
                 "ratio": r,
             }
         )
-    self_out.sort(key=lambda s: abs(math.log2(s["ratio"])) if s["ratio"] else 0.0, reverse=True)
+    self_out.sort(
+        key=lambda s: (-(abs(math.log2(s["ratio"])) if s["ratio"] else 0.0), s["service"])
+    )
 
     return {
         "tool": "analyze_traces",

@@ -11,7 +11,7 @@ FROM traces c
 JOIN traces p ON c.parent_span_id = p.span_id AND c.trace_id = p.trace_id
 WHERE c.ts >= $start AND p.service <> c.service
 GROUP BY ALL
-ORDER BY calls DESC
+ORDER BY calls DESC, caller, callee
 """
 
 

@@ -53,7 +53,7 @@ class RunBudget:
     cost_usd: float = 0.0
     calls: int = 0
     cache_hits: int = 0
-    truncated: int = 0  # calls cut off at the output limit with no usable answer
+    truncated: int = 0  # calls cut off at the output limit (empty or half-written answer)
 
 
 @dataclass(frozen=True)
@@ -262,17 +262,14 @@ class LLMClient:
                 "reasoning_tokens": reasoning,
             },
         )
-        truncated = (
-            choice.get("finish_reason") == "length"
-            and not (message.get("content") or "").strip()
-            and not message.get("tool_calls")
-        )
+        # Cut off at the output limit (reasoning can use most of it): an empty or half-written
+        # answer is useless, so it counts as truncated. Tool-call replies are complete.
+        truncated = choice.get("finish_reason") == "length" and not message.get("tool_calls")
         if truncated:
             with self._run_lock:
                 run.truncated += 1
             if max_tokens < MAX_OUTPUT_RETRY:
-                # Reasoning used the whole output limit before any answer. Retry once with
-                # twice the room; all budget checks apply again.
+                # Retry with twice the room (bounded); all budget checks apply again.
                 return self.chat(
                     run, node, messages, tools=tools, tool_choice=tool_choice,
                     max_tokens=min(max_tokens * 2, MAX_OUTPUT_RETRY),

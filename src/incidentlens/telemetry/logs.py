@@ -96,7 +96,8 @@ def summarize_logs(incident: Incident, top_k: int = 10) -> dict[str, Any]:
                 "score": round(score, 2),
             }
         )
-    changes.sort(key=lambda c: c["score"], reverse=True)
+    # Ties are broken by name so the output never depends on row order (reproducibility).
+    changes.sort(key=lambda c: (-c["score"], c["service"], c["template"]))
 
     volume: list[dict[str, Any]] = []
     for service, (b, w) in service_counts.items():
@@ -109,7 +110,7 @@ def summarize_logs(incident: Incident, top_k: int = 10) -> dict[str, Any]:
                 "ratio": round(w_rate / b_rate, 2) if b_rate else None,
             }
         )
-    volume.sort(key=lambda v: abs(math.log2((v["ratio"] or 0) + 0.01)), reverse=True)
+    volume.sort(key=lambda v: (-abs(math.log2((v["ratio"] or 0) + 0.01)), v["service"]))
 
     return {
         "tool": "summarize_logs",

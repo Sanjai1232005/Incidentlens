@@ -209,3 +209,35 @@ Flow: `triage → planner → [metrics | logs | traces] in parallel (Send) → s
 The traces investigator explicitly checked throughput and found it unchanged (26.5 → 25.8 calls/min); loss usually halves throughput in the train incidents. So this miss is driven by the data, not by the workflow: good material for the failure analysis.
 
 Multi-agent cost about 2.1x the single agent and was slower despite parallelism, because each investigator makes several calls in sequence. These are single-run observations, not results.
+
+## 2026-12-08: Verifier = code checks + LLM critique, re-plan decided in code
+
+`verify` replaces `validate` in the multi-agent graph.
+1. **Code checks first** (Day 11 validator). Citation errors go back to the synthesizer for one repair.
+2. **LLM critique** (`agents/verifier.py`). The critic sees each hypothesis next to the full text of the evidence it cites (up to 3,000 characters each) and rates support as yes, partly or no. It judges support only, not whether the conclusion is right in general.
+3. **The decision to re-plan is made in code, not by the critic.** It re-plans only when the critic asks for it (or the top hypothesis is unsupported) AND names concrete gaps AND rounds remain (at most 2) AND tool budget remains. A critic that fails is recorded as unavailable and never blocks a run. Unsupported or partly supported claims are recorded as verdict warnings.
+4. **Budget:** investigators now get 2 calls each in the first round (7 of 12 used), leaving room for re-plan rounds, which split what is left. This is a dev-time choice that Day 15 can revisit.
+
+**Live check** (real critic, real evidence from dev inc-011f3b9b):
+- A planted claim, "checkoutservice CPU 0.4 → 16 units", citing real metric and trace evidence, **passed every code check** and was rated **"no"** by the critic ("E2 shows no checkoutservice cpu anomaly at all"), which asked to re-plan.
+- The real report was rated **"partly"**: the network gap is shown, but the report ignored emailservice's own latency, memory and socket rise. That's a fair criticism, and it would also trigger a re-plan.
+
+## 2026-12-08: Haiku 5.5's default reasoning was truncating answers
+
+Haiku 5.5 on OpenRouter reasons by default ("medium" effort, about half the output limit), and reasoning counts inside `max_tokens`. Across the first 27 calls:
+- reasoning was 50% of output tokens;
+- **8 calls were cut off** (`finish_reason: length`), some with empty content that was still billed. This also inflated the multi-agent run's call count, through retries.
+
+Changes:
+- **Explicit effort on every call:** `LLM_REASONING_EFFORT`, default "low". One setting for every node and agent keeps runs comparable; Day 15 can compare low and medium on dev.
+- **More output room per node:** planner and critic 1,500; investigators, synthesizer and single agent 2,000.
+- **Truncation retry in the client:** a reply cut off without tool calls (empty or half-written) is retried with twice the room, bounded at 8,000, under the same budget checks.
+- **`reasoning_tokens` and `finish_reason` are now ledger columns and Langfuse metadata.**
+
+"Low" is not a hard cap: the critic still reasoned for about 1,000 tokens once. The retry is what guarantees an answer.
+
+## 2026-12-08: Tie-breakers in every telemetry sort (reproducibility)
+
+`analyze_traces` gave different output in different processes. Two services tied on self-time ratio (1.0), and without a tie-breaker their order followed DuckDB's row order. Different tool output means a different prompt, which defeats the disk cache and makes reruns non-reproducible. Every sort in the telemetry tools now breaks ties by service, metric or template name, and the graph SQL orders by caller and callee too. Verified:
+- all 25 outputs (5 tools × 5 incidents) are byte-identical across 3 processes;
+- dev rankings are unchanged from Day 4 (metrics 13/15 top-1, edges 13/15 top-1).

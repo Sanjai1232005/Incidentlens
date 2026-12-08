@@ -83,7 +83,8 @@ def scan_metric_anomalies(incident: Incident, top_k: int = 10) -> dict[str, Any]
         if r is not None:
             rows.append({"service": service, "metric": metric, **r})
 
-    rows.sort(key=lambda r: abs(r["score"]), reverse=True)
+    # Ties are broken by name so the output never depends on row order (reproducibility).
+    rows.sort(key=lambda r: (-abs(r["score"]), r["service"], r["metric"]))
 
     services: dict[str, float] = {}
     for r in rows:

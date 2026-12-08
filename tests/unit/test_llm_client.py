@@ -319,3 +319,12 @@ def test_truncation_retry_is_bounded(tmp_path: Path) -> None:
     res = client.chat(RunBudget("r", 100_000), "n", MSGS, max_tokens=3000)
     assert [p["max_tokens"] for p in transport.payloads] == [3000, 6000, 8000]
     assert res.content == "" and res.finish_reason == "length"  # caller sees the failure
+
+
+def test_half_written_truncated_reply_is_also_retried(tmp_path: Path) -> None:
+    half = {"role": "assistant", "content": '{"claims": [{"hypothesis": 1, "supp'}
+    client, transport, _ = make(tmp_path, [half, answer("done")])
+    _truncate_first(transport)
+    run = RunBudget("r", 50_000)
+    assert client.chat(run, "n", MSGS, max_tokens=800).content == "done"
+    assert run.truncated == 1
