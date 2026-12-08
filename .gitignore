@@ -35,3 +35,7 @@ Thumbs.db
 
 # Knowledge-base build intermediates (regenerate with: uv run python -m eval.kb_facts)
 knowledge/_facts/
+
+# Personal files (never commit)
+/Sanjai_resume*
+/resume_build/

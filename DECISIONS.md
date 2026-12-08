@@ -274,3 +274,42 @@ Two documented deviations from BARO:
 - a minimal rule maps the top metric to a fault type, since BARO ranks services only.
 
 **Dev result:** AC@1 0.40, AC@3 1.00, Avg@5 0.853, Fault@1 0.333. Redis ranks first in 7 of 15 dev incidents, because max-over-IQR favours spiky metrics with large raw units (redis disk I/O). That's a known weakness of the method, so C0 was not tuned to hide it. For contrast, the median/MAD metric scan the agents use ranks the true service first in 13 of 15 dev incidents; that's a tool measurement, not a configuration result.
+
+## 2026-12-08: Day 15 dev runs, failure analysis and one round of fixes
+
+**First dev runs** (15 incidents; C1 and C2 at `4c27b7a`):
+
+| | AC@1 | Fault@1 | Completed | $/run | p50 |
+|---|---|---|---|---|---|
+| C0 | 0.40 | 0.33 | 15/15 | $0 | 0.2 s |
+| C1 | 1.00 | 0.47 | 15/15 | $0.0019 | 7.7 s |
+| C2 | 0.67 | 0.33 | 10/15 | $0.0158 | 74 s |
+
+**Failure analysis:**
+- **C1's perfect AC@1 is genuine.** It ran the metric scan and the trace analysis in every incident; each ranks the true service first in 13/15 dev incidents, and their misses don't overlap. Train postmortems were never consulted, and the KB holds only train incidents.
+- **Fault type was the main error in every config.** Memory and socket faults were called "cpu" (stress raises CPU too). The KB's "telling it apart" advice was consulted in only 2/15 C1 runs.
+- **C2's 5 failures:**
+  - 3 hit the 150K token cap through re-plan rounds; all 7 re-plans came from "partly" ratings, and the critic never said "no";
+  - 2 were malformed synthesizer JSON, a systematic stray `"` after a long string that the JSON-retry repeated.
+
+**Fixes** (`cbf5ab3`):
+- structured outputs (strict JSON schema) for the planner, synthesizer and critic;
+- re-plan only on a "no" rating;
+- agents consult the KB before naming a fault type;
+- critic output room raised to 2,500;
+- the provenance dirty flag ignores `eval/results`.
+
+**After the fixes** (same 15 incidents, `cbf5ab3`):
+
+| | AC@1 | Fault@1 | Completed | Report valid | $/run | p50 | Truncated |
+|---|---|---|---|---|---|---|---|
+| C1 | 1.00 | **0.60** | 15/15 | 1.00 | $0.0032 | 11.5 s | 0 |
+| C2 | **1.00** | **0.47** | **15/15** | 1.00 | **$0.0066** | **26 s** | **0** |
+
+- C1 consulted the KB in 15/15 runs, and the memory→cpu and socket→cpu errors disappeared.
+- C2 did so in only 8/15 (its metrics investigator has 2 calls in round 1).
+- Remaining errors are mostly resource faults read as "delay", plus loss↔delay and disk↔memory.
+
+**Tuning stops here.** With 15 incidents, one incident is 0.067, so these differences are suggestive, not significant. Another round would start fitting the prompts to these particular incidents and weaken the test-split result. The next candidate cause ("→ delay" over-prediction) is recorded rather than tuned.
+
+Spend so far: $0.44 of $4.00.

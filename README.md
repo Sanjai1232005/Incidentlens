@@ -24,8 +24,10 @@ The full plan is in [`docs/plan/`](docs/plan/1-overview.md).
 | Config | AC@1 | AC@3 | Avg@5 | Fault type @1 | $/run |
 |---|---|---|---|---|---|
 | C0 statistical baseline (BARO-style) | 0.400 | 1.000 | 0.853 | 0.333 | $0 |
+| C1 single agent (Claude Haiku 5.5) | 1.000 | 1.000 | 1.000 | 0.600 | $0.0032 |
+| C2 multi-agent + verifier | 1.000 | 1.000 | 1.000 | 0.467 | $0.0066 |
 
-LLM configurations (single agent, multi-agent + verifier) will be added from completed runs only. Final numbers come from one frozen run on the 30-incident test split.
+Dev was used for tuning (one round of fixes), so these numbers are optimistic. With 15 incidents, one incident is 0.067. Final numbers come from one frozen run on the 30-incident test split.
 
 ## Local setup
 
