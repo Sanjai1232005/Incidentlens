@@ -127,6 +127,14 @@ class OpenRouterTransport:
         return float(d["total_credits"]) - float(d["total_usage"])
 
 
+class CacheOnlyTransport:
+    """Never calls a model: every request must already be in the disk cache. Used for $0
+    replays (CI smoke tests). A miss raises instead of spending money."""
+
+    def complete(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raise LLMError("cache-only mode: this request has no cached response")
+
+
 def estimate_tokens(payload: dict[str, Any]) -> int:
     return int(len(json.dumps(payload, ensure_ascii=False)) / CHARS_PER_TOKEN) + 1
 

@@ -36,15 +36,15 @@ from incidentlens.agents.schemas import AgentAnswer, RCAReport
 from incidentlens.config import get_settings
 from incidentlens.evidence.store import Evidence, EvidenceStore, MemoryEvidenceStore, RunInfo
 from incidentlens.evidence.validator import Verdict, validate_report
-from incidentlens.llm.client import BudgetExceededError, LLMClient, RunBudget
+from incidentlens.llm.client import BudgetExceededError, LLMClient, LLMError, RunBudget
 
 NODE = "single_agent"
 HIDDEN_TOOLS = {"list_incidents", "get_incident_context"}  # context is pre-fetched as E1
 MAX_RESULT_CHARS = 12_000
 MAX_TURNS = 30  # hard stop against a model that never answers
 STAT_FIELDS = (
-    "repairs", "tool_calls", "llm_calls", "cache_hits", "tokens", "cost_usd", "latency_s",
-    "error",
+    "repairs", "tool_calls", "llm_calls", "cache_hits", "truncated", "tokens", "cost_usd",
+    "latency_s", "error",
 )  # fmt: skip
 
 
@@ -63,6 +63,7 @@ class AgentResult:
     tool_calls: int = 0
     llm_calls: int = 0
     cache_hits: int = 0
+    truncated: int = 0
     tokens: int = 0
     cost_usd: float = 0.0
     latency_s: float = 0.0
@@ -141,8 +142,11 @@ class SingleAgent:
             await self._loop(incident_id, run, result)
         except BudgetExceededError as e:
             result.stop_reason, result.error = "budget", str(e)
+        except LLMError as e:  # model unreachable, or a cache miss in cache-only mode
+            result.stop_reason, result.error = "llm_error", str(e)[:500]
         finally:
             result.llm_calls, result.cache_hits = run.calls, run.cache_hits
+            result.truncated = run.truncated
             result.tokens, result.cost_usd = run.tokens_used, round(run.cost_usd, 6)
             result.latency_s = round(time.perf_counter() - t_start, 2)
             if result.report is not None and result.verdict is not None:

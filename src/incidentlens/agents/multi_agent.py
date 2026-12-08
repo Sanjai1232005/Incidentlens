@@ -52,7 +52,7 @@ from incidentlens.agents.verifier import critique, critique_issues, should_repla
 from incidentlens.config import get_settings
 from incidentlens.evidence.store import EvidenceStore, MemoryEvidenceStore, RunInfo
 from incidentlens.evidence.validator import validate_report
-from incidentlens.llm.client import BudgetExceededError, LLMClient, RunBudget
+from incidentlens.llm.client import BudgetExceededError, LLMClient, LLMError, RunBudget
 
 AGENT = "multi_agent"
 SPECIALIST_TOOLS: dict[str, set[str]] = {
@@ -338,10 +338,13 @@ class MultiAgent:
                 result.error = state.get("feedback") or None
         except BudgetExceededError as e:
             result.stop_reason, result.error = "budget", str(e)
+        except LLMError as e:  # model unreachable, or a cache miss in cache-only mode
+            result.stop_reason, result.error = "llm_error", str(e)[:500]
         finally:
             result.evidence = list(ctx.evidence)
             result.tool_calls, result.repairs = ctx.tool_calls, state.get("repairs", 0)
             result.llm_calls, result.cache_hits = run.calls, run.cache_hits
+            result.truncated = run.truncated
             result.tokens, result.cost_usd = run.tokens_used, round(run.cost_usd, 6)
             result.latency_s = round(time.perf_counter() - t0, 2)
             result.extra = {
