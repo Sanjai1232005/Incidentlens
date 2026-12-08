@@ -1,19 +1,23 @@
 """Multi-agent investigation as a LangGraph workflow.
 
-    START -> triage -> planner -> [metrics | logs | traces] -> synthesizer -> validate -> END
-                                   (in parallel, via Send)          ^             |
-                                                                    +-- repair ---+ (once)
+    START -> triage -> planner -> [metrics | logs | traces] -> synthesizer -> verify -> END
+                         ^         (in parallel, via Send)          ^            |
+                         |                                          +-- repair --+ (once)
+                         +------------- re-plan with gaps (at most 2) -----------+
 
 - triage (no LLM): fetches the incident context (E1, not counted against the tool budget)
   and similar past incidents (counted), through MCP.
 - planner (LLM): writes a task per investigator. If its answer is unusable twice, a
   default plan with all three investigators keeps the run alive.
 - investigators (LLM + tools): each runs a tool loop restricted to its own tools, with at
-  most `per_specialist_calls` calls, inside the run's overall tool budget. They return
+  most `per_specialist_calls` calls (2) in the first round, inside the run's overall
+  tool budget (12); re-plan rounds share what is left. They return
   Findings that cite evidence IDs. Malformed individual findings are dropped.
 - synthesizer (LLM): turns the findings into the final answer (RCAReport).
-- validate (code): the Day 11 citation validator; one repair round, as in the single
-  agent. Day 13 replaces this node with the full verifier (code + LLM critique + re-plan).
+- verify: code checks (Day 11 validator; one repair round via the synthesizer), then an
+  LLM critique of whether the cited evidence supports each claim. If not, and the critique
+  names concrete gaps, the run goes back to the planner with those gaps (at most 2
+  re-plans, within the remaining tool budget). See agents/verifier.py.
 
 Same model, tool budget (12) and token cap as the single agent, so they are comparable.
 
@@ -44,6 +48,7 @@ from incidentlens.agents.schemas import (
     SpecialistReport,
 )
 from incidentlens.agents.single_agent import AgentResult
+from incidentlens.agents.verifier import critique, critique_issues, should_replan
 from incidentlens.config import get_settings
 from incidentlens.evidence.store import EvidenceStore, MemoryEvidenceStore, RunInfo
 from incidentlens.evidence.validator import validate_report
@@ -73,7 +78,7 @@ SPECIALIST_NUDGE = (
 def prompts_hash() -> str:
     return P.prompt_hash(
         P.PLANNER_SYSTEM, P.SPECIALIST_SYSTEM, *P.SPECIALIST_GUIDANCE.values(),
-        P.SYNTHESIZER_SYSTEM,
+        P.SYNTHESIZER_SYSTEM, P.CRITIC_SYSTEM, P.REPLAN_CONTEXT,
     )  # fmt: skip
 
 
@@ -86,8 +91,12 @@ class State(TypedDict, total=False):
     verdict: dict[str, Any] | None
     repairs: int
     feedback: str
-    status: str  # repairing | answered | invalid_report | parse_error
+    status: str  # repairing | replanning | answered | invalid_report | parse_error
+    replans: int
+    gaps: list[str]
+    critique: dict[str, Any] | None
     task: dict[str, Any]  # only in an investigator's Send payload
+    max_calls: int  # only in an investigator's Send payload
 
 
 def evidence_order(e: Any) -> tuple[int, int]:
@@ -108,7 +117,7 @@ def parse_specialist(obj: Any) -> SpecialistReport:
     return SpecialistReport(findings=good[:5], notes=str(obj.get("notes") or ""))
 
 
-def build_graph(ctx: RunContext, per_specialist_calls: int = 3) -> Any:
+def build_graph(ctx: RunContext, per_specialist_calls: int = 2) -> Any:
     async def triage(state: State) -> State:
         ctx_ev = await ctx.call_tool(
             "get_incident_context", {"incident_id": state["incident_id"]}, count=False
@@ -122,6 +131,12 @@ def build_graph(ctx: RunContext, per_specialist_calls: int = 3) -> Any:
             f"Incident {state['incident_id']}.\n{wrap(ctx.evidence[0])}\n\n"
             f"Similar past incidents (knowledge, not evidence):\n{wrap(ctx.evidence[1])}"
         )
+        if state.get("status") == "replanning":
+            user += "\n\n" + P.REPLAN_CONTEXT.format(
+                round=state.get("replans", 1),
+                gaps="\n".join(f"- {g}" for g in state.get("gaps", [])),
+                report=json.dumps(state.get("answer"), indent=1),
+            )
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": P.PLANNER_SYSTEM.format(safety=P.SAFETY)},
             {"role": "user", "content": user},
@@ -141,17 +156,22 @@ def build_graph(ctx: RunContext, per_specialist_calls: int = 3) -> Any:
         return {"plan": DEFAULT_PLAN.model_dump(), "notes": ["planner: used default plan"]}
 
     def fan_out(state: State) -> list[Send]:
-        tasks = state["plan"]["tasks"]
-        seen: set[str] = set()
-        sends = []
-        for t in tasks:  # at most one task per investigator
-            if t["specialist"] not in seen:
-                seen.add(t["specialist"])
-                sends.append(Send("specialist", {"task": t}))
-        return sends
+        tasks: list[dict[str, Any]] = []
+        for t in state["plan"]["tasks"]:  # at most one task per investigator
+            if t["specialist"] not in {x["specialist"] for x in tasks}:
+                tasks.append(t)
+        if state.get("replans", 0) == 0:
+            calls = per_specialist_calls
+        else:  # re-plan rounds share what is left of the run's tool budget
+            calls = max(1, min(per_specialist_calls, ctx.tools_left // len(tasks)))
+        round_ = state.get("replans", 0)
+        return [
+            Send("specialist", {"task": t, "max_calls": calls, "replans": round_}) for t in tasks
+        ]
 
     async def specialist(state: State) -> State:
         task = PlanTask.model_validate(state["task"])
+        max_calls = state.get("max_calls", per_specialist_calls)
         allowed = SPECIALIST_TOOLS[task.specialist]
         system = P.SPECIALIST_SYSTEM.format(
             specialist=task.specialist,
@@ -159,21 +179,21 @@ def build_graph(ctx: RunContext, per_specialist_calls: int = 3) -> Any:
             suspects=", ".join(task.suspects) or "(none given)",
             guidance=P.SPECIALIST_GUIDANCE[task.specialist],
             tools=", ".join(sorted(allowed)),
-            max_calls=per_specialist_calls,
+            max_calls=max_calls,
             safety=P.SAFETY,
         )
         user = f"Incident {ctx.incident_id}.\n{wrap(ctx.evidence[0])}"
         node = f"{task.specialist}_investigator"
         try:
             report, _ = await tool_loop(
-                ctx, node, system, user, allowed, per_specialist_calls,
+                ctx, node, system, user, allowed, max_calls,
                 parse_specialist, SPECIALIST_NUDGE, P.FIX_JSON, ID_PREFIX[task.specialist],
             )  # fmt: skip
         except LoopError as e:
             return {"notes": [f"{node}: {e}"]}
         known = {e.evidence_id for e in ctx.evidence}
         findings = [
-            {"specialist": task.specialist, **f.model_dump(),
+            {"specialist": task.specialist, "round": state.get("replans", 0), **f.model_dump(),
              "citations_ok": set(f.evidence_ids) <= known}
             for f in report.findings
         ]  # fmt: skip
@@ -219,39 +239,57 @@ def build_graph(ctx: RunContext, per_specialist_calls: int = 3) -> Any:
                 ]
         raise AssertionError("unreachable")
 
-    def validate(state: State) -> State:
+    async def verify(state: State) -> State:
         if state.get("answer") is None:
             return {"status": "parse_error"}
         report = RCAReport.from_answer(
             state["incident_id"], AgentAnswer.model_validate(state["answer"])
         )
+        # 1. Code checks: citations must exist and be telemetry, etc.
         verdict = validate_report(report, ctx.evidence)
-        if verdict.valid:
-            return {"verdict": verdict.to_dict(), "status": "answered"}
-        if state.get("repairs", 0) < 1:
+        if not verdict.valid:
+            if state.get("repairs", 0) < 1:
+                return {
+                    "verdict": verdict.to_dict(),
+                    "status": "repairing",
+                    "repairs": state.get("repairs", 0) + 1,
+                    "feedback": verdict.feedback(),
+                }
+            return {"verdict": verdict.to_dict(), "status": "invalid_report"}
+        # 2. LLM critique: does the cited evidence show what is claimed?
+        c = await critique(ctx, report)
+        merged = verdict.to_dict()
+        merged["issues"] += critique_issues(c)
+        merged["critique"] = c.model_dump()
+        merged["replans"] = state.get("replans", 0)
+        if should_replan(c, state.get("replans", 0), ctx.tools_left):
             return {
-                "verdict": verdict.to_dict(),
-                "status": "repairing",
-                "repairs": state.get("repairs", 0) + 1,
-                "feedback": verdict.feedback(),
+                "verdict": merged,
+                "critique": c.model_dump(),
+                "status": "replanning",
+                "replans": state.get("replans", 0) + 1,
+                "gaps": c.gaps,
+                "repairs": 0,
             }
-        return {"verdict": verdict.to_dict(), "status": "invalid_report"}
+        return {"verdict": merged, "critique": c.model_dump(), "status": "answered"}
 
-    def after_validate(state: State) -> str:
-        return "synthesizer" if state.get("status") == "repairing" else END
+    def after_verify(state: State) -> str:
+        return {"repairing": "synthesizer", "replanning": "planner"}.get(
+            state.get("status", ""), END
+        )
 
     g = StateGraph(State)
     g.add_node("triage", triage)
     g.add_node("planner", planner)
     g.add_node("specialist", specialist)
     g.add_node("synthesizer", synthesizer)
-    g.add_node("validate", validate)
+    g.add_node("verify", verify)
     g.add_edge(START, "triage")
     g.add_edge("triage", "planner")
     g.add_conditional_edges("planner", fan_out, ["specialist"])
     g.add_edge("specialist", "synthesizer")
-    g.add_edge("synthesizer", "validate")
-    g.add_conditional_edges("validate", after_validate, ["synthesizer", END])
+    g.add_edge("synthesizer", "verify")
+    g.add_conditional_edges("verify", after_verify, ["synthesizer", "planner", END])
     return g.compile()
 
 
@@ -263,7 +301,7 @@ class MultiAgent:
         store: EvidenceStore | None = None,
         max_tool_calls: int | None = None,
         max_tokens: int | None = None,
-        per_specialist_calls: int = 3,
+        per_specialist_calls: int = 2,
     ) -> None:
         s = get_settings()
         self.llm = llm
@@ -310,11 +348,12 @@ class MultiAgent:
                 "plan": state.get("plan"),
                 "findings": state.get("findings", []),
                 "notes": state.get("notes", []),
+                "replans": state.get("replans", 0),
+                "critique": state.get("critique"),
             }
             if result.report is not None and result.verdict is not None:
-                self.store.save_report(
-                    run.run_id, result.report.model_dump(), result.verdict.to_dict()
-                )
+                stored = state.get("verdict") or result.verdict.to_dict()
+                self.store.save_report(run.run_id, result.report.model_dump(), stored)
             self.store.finish(
                 run.run_id, "completed" if result.valid else "failed",
                 {k: getattr(result, k) for k in

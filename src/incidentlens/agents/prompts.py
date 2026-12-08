@@ -146,3 +146,37 @@ List 1 to 3 hypotheses, best first. Cite only evidence IDs listed in the evidenc
 Each hypothesis must cite at least one telemetry result (metrics, logs, traces, graph or \
 SQL); knowledge results and the alert alone do not count. Use only service names from \
 the incident context, and no timestamps after "now"."""
+
+
+# --- verifier (Day 13) -----------------------------------------------------------------
+
+CRITIC_SYSTEM = """\
+You review a root-cause analysis of a microservice incident before it reaches a human. \
+For each hypothesis you get its claim and the full text of the evidence it cites.
+
+For each hypothesis, judge only this: does the cited evidence actually show what the \
+reasoning claims? Answer "yes" (the key facts are visible in the evidence), "partly" \
+(some facts are shown, an important one is not) or "no" (the evidence does not show it, \
+or contradicts it). Do not judge whether the conclusion is right in general, and do not \
+use knowledge beyond the evidence text. Knowledge-base results are reference material, \
+not evidence about this incident.
+
+If the top hypothesis is not well supported, list up to 3 concrete gaps: checks that \
+would confirm or refute it (for example "compare emailservice calls per minute before \
+and after"). Choose "replan" only when such checks could change the conclusion.
+
+{safety}
+
+Reply with ONLY a JSON object:
+{{"claims": [{{"hypothesis": 1, "supported": "<yes|partly|no>", "problem": "<empty if yes>"}}], \
+"gaps": ["..."], "decision": "<accept|replan>", "summary": "<one sentence>"}}"""
+
+REPLAN_CONTEXT = """\
+This is re-plan round {round}. A reviewer checked the previous report against its \
+evidence and found these gaps:
+{gaps}
+
+Previous report:
+{report}
+
+Plan only the checks that close these gaps (1 to 3 tasks). Earlier evidence is kept."""

@@ -6,6 +6,7 @@ actually given. The synthetic incident (conftest.data_dir) has a CPU fault in
 paymentservice.
 """
 
+import json
 import random
 import re
 import threading
@@ -49,6 +50,8 @@ def role_of(payload: dict[str, Any]) -> str:
     system: str = payload["messages"][0]["content"]
     if system.startswith("You are the "):
         return system.split()[3]  # metrics | logs | traces
+    if system.startswith("You review"):
+        return "verifier"
     return "planner" if "Write a plan" in system else "synthesizer"
 
 
@@ -67,6 +70,29 @@ def specialist_default(payload: dict[str, Any]) -> dict[str, Any]:
     return answer({"findings": [{"claim": f"{role} saw something", "component": comp,
                    "fault_type": fault, "evidence_ids": [last_evidence_id(payload)],
                    "severity": "high"}]})  # fmt: skip
+
+
+def critic_default(payload: dict[str, Any]) -> dict[str, Any]:
+    """A fake critic that really reads its input: a hypothesis is supported only if its
+    component is named in the evidence text it cites."""
+    user = payload["messages"][1]["content"]
+    hyps = json.loads(user.split("Hypotheses:\n", 1)[1].split("\n\nCited evidence:", 1)[0])
+    claims = []
+    for h in hyps:
+        blocks = [b for b in user.split("<tool_result")[1:]
+                  if any(f'evidence_id="{e}"' in b for e in h["evidence_ids"])]  # fmt: skip
+        ok = any(h["component"] in b for b in blocks)
+        claims.append(
+            {
+                "hypothesis": h["hypothesis"],
+                "supported": "yes" if ok else "no",
+                "problem": "" if ok else f"evidence never mentions {h['component']}",
+            }
+        )
+    bad = claims[0]["supported"] == "no"
+    return answer({"claims": claims, "decision": "replan" if bad else "accept",
+                   "gaps": ["check which service's own cpu rose"] if bad else [],
+                   "summary": "reviewed"})  # fmt: skip
 
 
 def synth_default(payload: dict[str, Any]) -> dict[str, Any]:
@@ -105,9 +131,11 @@ class RoleTransport:
         if self.jitter:
             time.sleep(random.uniform(0, self.jitter))  # shuffle parallel completion order
         if reply is None:
-            reply = {"planner": lambda p: answer(PLAN), "synthesizer": synth_default}.get(
-                role, specialist_default
-            )
+            reply = {
+                "planner": lambda p: answer(PLAN),
+                "synthesizer": synth_default,
+                "verifier": critic_default,
+            }.get(role, specialist_default)
         message = reply(payload)
         return {"choices": [{"message": message}], "usage": {"prompt_tokens": 100,
                 "completion_tokens": 20, "cost": 0.001}}  # fmt: skip
@@ -145,8 +173,10 @@ async def test_end_to_end(tmp_path: Path, mcp: Client) -> None:
     assert ids["scan_metric_anomalies"] == "M1" and ids["summarize_logs"] == "L1"
     assert ids["analyze_traces"] == "T1"  # one ID series per investigator
     assert r.tool_calls == 4  # similar incidents + one per investigator (context not counted)
-    assert sorted(t.calls) == sorted(["planner", "synthesizer"] + 2 * ["metrics", "logs", "traces"])
-    assert r.llm_calls == 8 and r.cost_usd == pytest.approx(0.008)
+    expected = ["planner", "synthesizer", "verifier"] + 2 * ["metrics", "logs", "traces"]
+    assert sorted(t.calls) == sorted(expected)
+    assert r.llm_calls == 9 and r.cost_usd == pytest.approx(0.009)
+    assert r.extra["replans"] == 0 and r.extra["critique"]["decision"] == "accept"
     findings = r.extra["findings"]
     assert sorted(f["specialist"] for f in findings) == ["logs", "metrics", "traces"]
     assert all(f["citations_ok"] for f in findings)
@@ -252,3 +282,68 @@ async def test_rerun_is_identical_and_free_despite_parallel_timing(
     assert again.cache_hits == again.llm_calls == first.llm_calls
     assert client.transport.calls == []
     assert again.cost_usd == 0 and again.report == first.report
+
+
+# --- verifier (Day 13) -------------------------------------------------------------------
+
+BAD_CLAIM = {"hypotheses": [{"component": "frontend", "fault_type": "memory",
+             "confidence": 0.9, "evidence_ids": ["M1"],
+             "reasoning": "frontend memory exploded"}]}  # fmt: skip
+
+
+@pytest.mark.anyio
+async def test_verifier_catches_a_planted_bad_claim_and_replans(
+    tmp_path: Path, mcp: Client
+) -> None:
+    """The bad claim passes the code checks (M1 exists, is telemetry, frontend is a real
+    service), but M1 never mentions frontend. The critic flags it, the run re-plans, and
+    round 2 fixes it."""
+    t = RoleTransport({"synthesizer": [lambda p: answer(BAD_CLAIM)]})
+    store = MemoryEvidenceStore()
+    r = await MultiAgent(llm(tmp_path, t), mcp, store).run(IID)
+
+    assert r.stop_reason == "answered" and r.extra["replans"] == 1
+    assert r.report is not None and r.report.hypotheses[0].component == "paymentservice"
+    planner_calls = [p for p in t.payloads if role_of(p) == "planner"]
+    assert len(planner_calls) == 2
+    assert "check which service's own cpu rose" in planner_calls[1]["messages"][1]["content"]
+    assert {f["round"] for f in r.extra["findings"]} == {0, 1}
+    assert "M2" in {e.evidence_id for e in r.evidence}  # round 2 continues the series
+    first_critique = next(p for p in t.payloads if role_of(p) == "verifier")
+    assert "frontend memory exploded" in first_critique["messages"][1]["content"]
+    assert 'evidence_id="M1"' in first_critique["messages"][1]["content"]  # real evidence text
+    assert store.reports[r.run_id][1]["critique"]["decision"] == "accept"
+
+
+@pytest.mark.anyio
+async def test_replans_stop_after_two(tmp_path: Path, mcp: Client) -> None:
+    t = RoleTransport({"synthesizer": [lambda p: answer(BAD_CLAIM)] * 3})
+    client = llm(tmp_path, t)
+    r = await MultiAgent(client, mcp).run(IID)
+    assert r.extra["replans"] == 2
+    nodes = [rec.node for rec in client.ledger.records]  # type: ignore[attr-defined]
+    assert nodes.count("planner") == 3 and nodes.count("verifier") == 3
+    # identical critiques (same report, same evidence) are served from the cache for free
+    assert t.calls.count("verifier") < 3
+    assert r.stop_reason == "answered"  # accepted with the problem recorded, not hidden
+    assert r.report is not None and r.report.hypotheses[0].component == "frontend"
+
+
+@pytest.mark.anyio
+async def test_unsupported_claim_is_recorded_when_no_budget_is_left(
+    tmp_path: Path, mcp: Client
+) -> None:
+    t = RoleTransport({"synthesizer": [lambda p: answer(BAD_CLAIM)]})
+    store = MemoryEvidenceStore()
+    r = await MultiAgent(llm(tmp_path, t), mcp, store, max_tool_calls=4).run(IID)
+    assert r.extra["replans"] == 0 and t.calls.count("planner") == 1
+    issues = store.reports[r.run_id][1]["issues"]
+    assert "UNSUPPORTED_CLAIM" in {i["code"] for i in issues}
+
+
+@pytest.mark.anyio
+async def test_broken_critic_never_blocks_a_run(tmp_path: Path, mcp: Client) -> None:
+    t = RoleTransport({"verifier": [lambda p: answer("??"), lambda p: answer("???")]})
+    r = await MultiAgent(llm(tmp_path, t), mcp).run(IID)
+    assert r.stop_reason == "answered" and r.extra["replans"] == 0
+    assert r.extra["critique"]["available"] is False
