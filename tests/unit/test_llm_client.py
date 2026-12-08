@@ -177,36 +177,80 @@ def test_transport_requires_key() -> None:
 # --- tracing ------------------------------------------------------------------------
 
 
-def test_tracer_disabled_without_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(httpx, "post", lambda *a, **k: pytest.fail("must not send"))
+class FakeObs:
+    def __init__(self, log: list[Any], **kw: Any) -> None:
+        self.log, self.kw = log, kw
+        log.append(("start", kw.get("as_type"), kw.get("name")))
+
+    def start_observation(self, **kw: Any) -> "FakeObs":
+        return FakeObs(self.log, **kw)
+
+    def update(self, **kw: Any) -> None:
+        self.log.append(("update", self.kw.get("name"), sorted(kw)))
+
+    def end(self) -> None:
+        self.log.append(("end", self.kw.get("name")))
+
+
+class FakeLangfuse:
+    def __init__(self, auth: bool = True) -> None:
+        self.log: list[Any] = []
+        self.auth = auth
+        self.flushed = 0
+
+    def auth_check(self) -> bool:
+        return self.auth
+
+    def create_trace_id(self, seed: str) -> str:
+        return "0" * 32
+
+    def start_observation(self, **kw: Any) -> FakeObs:
+        return FakeObs(self.log, **kw)
+
+    def flush(self) -> None:
+        self.flushed += 1
+
+
+def test_tracer_disabled_without_keys() -> None:
     t = Tracer("http://x", "", "")
-    t.trace("t1", "run")
+    t.start_trace("r", "run", {}, {}, [])
+    t.start_generation("r", "n", "m", []).end(output={})
     t.flush()
-    assert not t.enabled
+    assert not t.enabled and t.errors == []
 
 
-def test_tracer_batches_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    sent: list[dict[str, Any]] = []
-
-    def post(url: str, json: dict[str, Any], **k: Any) -> _Resp:
-        sent.append(json)
-        return _Resp(207, {"errors": [{"id": "x"}]})
-
-    monkeypatch.setattr(httpx, "post", post)
-    t = Tracer("http://lf", "pk", "sk")
-    t.trace("t1", "run")
-    t.span("t1", "tool", {}, {}, t.now(), t.now())
+def test_tracer_records_trace_generation_and_tool() -> None:
+    lf = FakeLangfuse()
+    t = Tracer("http://x", "", "", client=lf)
+    t.start_trace("r1", "single_agent", {"incident_id": "i"}, {}, ["single_agent"])
+    t.start_generation("r1", "node", "m", [{"role": "user"}]).end(output={}, cost_details={})
+    t.start_tool("r1", "scan", {"a": 1}).end(output="x")
+    t.end_trace("r1", output={"ok": 1}, metadata={})
     t.flush()
-    assert [e["type"] for e in sent[0]["batch"]] == ["trace-create", "span-create"]
-    assert t.errors  # partial failure reported, not raised
+    starts = [e for e in lf.log if e[0] == "start"]
+    assert starts == [
+        ("start", "agent", "single_agent"), ("start", "generation", "node"),
+        ("start", "tool", "scan"),
+    ]  # fmt: skip
+    assert ("end", "single_agent") in lf.log and lf.flushed == 1
 
-    def down(*a: Any, **k: Any) -> Any:
-        raise httpx.ConnectError("down")
 
-    monkeypatch.setattr(httpx, "post", down)
-    t.trace("t2", "run")
-    t.flush()
-    assert len(t.errors) == 2
+def test_tracer_switches_off_when_keys_are_rejected() -> None:
+    lf = FakeLangfuse(auth=False)
+    t = Tracer("http://x", "", "", client=lf)
+    t.start_trace("r1", "run", {}, {}, [])
+    assert not t.enabled and lf.log == [] and t.errors
+
+
+def test_llm_call_is_traced_as_a_generation(tmp_path: Path) -> None:
+    lf = FakeLangfuse()
+    client, _, _ = make(tmp_path, [answer("hi")])
+    client.tracer = Tracer("http://x", "", "", client=lf)
+    client.tracer.start_trace("r1", "run", {}, {}, [])
+    client.chat(RunBudget("r1", 10_000), "node", MSGS)
+    assert ("start", "generation", "node") in lf.log
+    update = next(e for e in lf.log if e[0] == "update" and e[1] == "node")
+    assert {"usage_details", "cost_details", "output"} <= set(update[2])
 
 
 def test_request_is_a_snapshot_of_the_conversation(tmp_path: Path) -> None:

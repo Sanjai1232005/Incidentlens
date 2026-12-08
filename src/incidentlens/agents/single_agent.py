@@ -136,7 +136,7 @@ class SingleAgent:
         )
         t_start = time.perf_counter()
         tracer = self.llm.tracer
-        tracer.trace(
+        tracer.start_trace(
             run.run_id,
             "single_agent",
             input={"incident_id": incident_id},
@@ -151,9 +151,8 @@ class SingleAgent:
             result.llm_calls, result.cache_hits = run.calls, run.cache_hits
             result.tokens, result.cost_usd = run.tokens_used, round(run.cost_usd, 6)
             result.latency_s = round(time.perf_counter() - t_start, 2)
-            tracer.trace(
+            tracer.end_trace(
                 run.run_id,
-                "single_agent",
                 output=result.answer.model_dump() if result.answer else {"error": result.error},
                 metadata={
                     "stop_reason": result.stop_reason,
@@ -165,6 +164,7 @@ class SingleAgent:
         return result
 
     async def _loop(self, incident_id: str, run: RunBudget, result: AgentResult) -> None:
+        tracer = self.llm.tracer
         tools = to_openai_tools((await self.mcp.list_tools()).tools)
         evidence = result.evidence
         ctx = await self._call_tool(evidence, "get_incident_context", {"incident_id": incident_id})
@@ -195,14 +195,12 @@ class SingleAgent:
                             args = json.loads(fn.get("arguments") or "{}")
                         except json.JSONDecodeError:
                             args = {}
-                        t0 = self.llm.tracer.now()
+                        obs = tracer.start_tool(run.run_id, fn["name"], args)
                         ev = await self._call_tool(evidence, fn["name"], args)
-                        self.llm.tracer.span(
-                            run.run_id, f"tool:{ev.tool}", ev.args,
-                            {"evidence_id": ev.evidence_id, "error": ev.is_error,
-                             "chars": len(ev.result)},
-                            t0, self.llm.tracer.now(),
-                        )  # fmt: skip
+                        obs.end(
+                            output=ev.result,
+                            metadata={"evidence_id": ev.evidence_id, "error": ev.is_error},
+                        )
                         result.tool_calls += 1
                         content = wrap(ev)
                     messages.append(
@@ -244,6 +242,7 @@ async def _main() -> None:
     async with Client(build_server()) as mcp:
         result = await SingleAgent(llm, mcp).run(args.incident_id)
     print(json.dumps(result.summary(), indent=1, default=str))
+    print("langfuse trace:", llm.tracer.trace_url(result.run_id))
     if llm.tracer.errors:
         print("tracing problems:", llm.tracer.errors)
 

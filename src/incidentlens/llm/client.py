@@ -193,13 +193,17 @@ class LLMClient:
                 f"{est_prompt + max_tokens}, cap {run.max_tokens}"
             )
 
-        start = self.tracer.now()
+        obs = self.tracer.start_generation(run.run_id, node, self.model, messages)
         t0 = time.perf_counter()
         response = self.cache.get(key)
         cache_hit = response is not None
         if response is None:
-            self._check_global(self.price.cost(est_prompt, max_tokens))
-            response = self.transport.complete({**payload, "usage": {"include": True}})
+            try:
+                self._check_global(self.price.cost(est_prompt, max_tokens))
+                response = self.transport.complete({**payload, "usage": {"include": True}})
+            except LLMError as e:
+                obs.end(level="ERROR", status_message=str(e)[:300])
+                raise
         latency_ms = int((time.perf_counter() - t0) * 1000)
 
         usage = response.get("usage") or {}
@@ -234,11 +238,12 @@ class LLMClient:
         run.cost_usd += cost
         run.calls += 1
         run.cache_hits += int(cache_hit)
-        self.tracer.generation(
-            run.run_id, node, self.model, messages, message, (prompt_tokens, completion_tokens),
-            cost, start, self.tracer.now(),
-            {"cache_hit": cache_hit, "latency_ms": latency_ms, "request_hash": key[:16]},
-        )  # fmt: skip
+        obs.end(
+            output=message,
+            usage_details={"input": prompt_tokens, "output": completion_tokens},
+            cost_details={"total": cost},
+            metadata={"cache_hit": cache_hit, "latency_ms": latency_ms, "request_hash": key[:16]},
+        )
         return ChatResult(
             message, prompt_tokens, completion_tokens, cost, cache_hit, latency_ms,
             choice.get("finish_reason"),

@@ -111,3 +111,45 @@ Every dense search took about 5.1 s, exactly the connect timeout. On Windows `lo
 - **The bge query instruction helps vector search** (dense nDCG 0.572 vs 0.501 without it). Reranking hides the difference in the full pipeline.
 - **Misses:** 6 of 60 queries had no direct answer in the top 5. Four were near misses: the right fault's postmortems came back instead of its runbook. Two were real misses (a CPU query whose top hit was a memory postmortem, and "which services are not traced").
 - Limitation: the same author (Claude) wrote the knowledge base, the queries and the labels.
+
+## 2026-12-08: Own tool-calling loop instead of langchain-mcp-adapters (single agent)
+
+The plan named langchain-mcp-adapters. The single agent instead uses a small loop of its own: the official MCP client lists the tools, they are turned into OpenAI-format tool schemas, and every model turn goes through `llm/client.py`. The architectural rule the plan cares about still holds: agents reach tools only through MCP. Benefits:
+- **Every LLM call passes one choke point,** with nothing hidden inside a framework: the budget guard, the disk cache, the cost ledger and tracing all apply.
+- **The run is fully deterministic given cached responses,** so reruns cost $0.
+- **Fewer dependencies.**
+
+LangGraph is still planned for multi-agent orchestration (Day 12); its nodes will call the same client.
+
+## 2026-12-08: Budget guard design
+
+Four checks, cheapest first:
+1. **Per-run token cap** (150K): refuses before calling.
+2. **Disk cache:** an identical request is free.
+3. **Global cap:** recorded spend in `llm_calls` plus this call's worst case must stay under `LLM_BUDGET_USD` ($4.00).
+4. **OpenRouter credit:** checked once per process; refuses below $0.25.
+
+The ledger lives in Postgres, so the cap survives restarts. If the database is down, paid calls fail rather than run unmetered. The recorded cost is the one OpenRouter reports for each call (`usage.include`), not an estimate. Tests write to a throwaway schema, never the real ledger.
+
+## 2026-12-08: Langfuse via the official SDK
+
+The first tracer posted to Langfuse's `/api/public/ingestion`, which returned 410: Langfuse Cloud shut that API down on 2026-11-16. Tracing now uses the official Python SDK (v5, OpenTelemetry-based):
+- each run is an `agent` observation;
+- each LLM call is a `generation` with model, tokens and cost;
+- each tool call is a `tool` observation.
+
+Observations start before the work and end after it, so timings are real. The keys are checked once; tracing switches itself off on failure and never raises into a run. Verified by reading a trace back: 14 observations (1 agent, 6 generations, 7 tools).
+
+A bug found while testing: the client passed a reference to the caller's message list, which the agent keeps appending to, so a recorded request showed the later conversation. The client now snapshots messages per call; a regression test covers it.
+
+## 2026-12-08: First live run, and what it means for the budget
+
+Single agent, dev incident inc-011f3b9b, Claude Haiku 5.5:
+- 6 LLM calls, 7 tool calls, 57,368 tokens, 32 s;
+- **$0.0074** (OpenRouter-reported);
+- all citations valid;
+- right service (emailservice), wrong fault type (said delay, truth loss).
+
+The same run replayed from the cache cost $0 and took 6.7 s.
+
+At about $0.01 per single-agent run, the plan's evaluation (15 dev + 30 test incidents across the LLM configurations, plus a variance subset) fits in the budget even if multi-agent runs cost 2-3x more. This is one run, not an accuracy result; it is not reported as one.
