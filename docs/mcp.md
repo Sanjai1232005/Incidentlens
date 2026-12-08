@@ -11,8 +11,10 @@ The server exposes the deterministic telemetry tools over the [Model Context Pro
 | `analyze_traces` | Degraded caller→callee edges (latency, errors, network gap); self time |
 | `get_service_graph` | Who calls whom, from traces |
 | `query_telemetry_sql` | One sandboxed read-only SELECT, ≤50 rows, 5 s |
+| `search_knowledge` | Runbooks, service docs and postmortems (hybrid search + rerank); filters: service, doc_type, fault_type |
+| `find_similar_incidents` | Past (train) incidents whose postmortems match the symptoms, one per incident |
 
-Every tool is read-only and sees data up to the incident's "now" only. Results are compact JSON (also sent as structured content). The server cannot reach the ground-truth answers.
+Every tool is read-only. Telemetry tools see data up to the incident's "now" only. The two knowledge tools need Postgres running and the knowledge base ingested (`uv run python -m incidentlens.retrieval.ingest`); their models load on first use (a few seconds). If the database is down, only those two tools fail. Results are compact JSON (also sent as structured content). The server cannot reach the ground-truth answers.
 
 ## Transports
 

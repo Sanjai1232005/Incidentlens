@@ -82,3 +82,21 @@ Kept out on purpose: the benchmark only injects faults into 5 of the 11 services
 ## 2026-12-08: Memory vs disk is a known ambiguity
 
 In 2 of 7 train disk incidents, `diskio` was not among the flagged anomalies, and memory and CPU looked exactly like a memory fault. The runbooks tell the agent to query `diskio` directly and to report the uncertainty, rather than hiding it. Expect memory/disk confusion in the evaluation's fault-type accuracy.
+
+## 2026-12-08: Retrieval stack: fastembed for both models, bm25s in memory, exact pgvector scan
+
+- **Models:** fastembed runs bge-small-en-v1.5 (embeddings) and ms-marco-MiniLM-L-6-v2 (reranker) on ONNX, on CPU, with no PyTorch: about 150 MB of downloads. The bge query instruction is added to queries, not to passages.
+- **huggingface-hub pin relaxed to `<2`:** every fastembed release needs hub `<2.0`, and the Day 2 downloader only uses `hf_hub_download` and `snapshot_download`, which behave the same in 1.x (re-checked after the change).
+- **BM25 in memory:** about 230 chunks index in milliseconds when the retriever starts, from the same Postgres rows the vectors come from, so both searches always see the same corpus. Nothing extra to persist.
+- **Exact vector scan, no HNSW index:** at this size an exact cosine scan takes about 20 ms, and it never misses a neighbour the way an approximate index can.
+- **Fusion:** RRF with k = 60 over the top 30 from each method, then the cross-encoder re-scores the top 20. The four modes (bm25, dense, hybrid, hybrid_rerank) stay selectable for the Day 9 comparison.
+- **The `service` filter also returns general docs** (`service: all`, the runbooks), because a question about a service's failure needs the fault runbook too.
+- **Ingestion is idempotent:** a chunk is re-embedded only when its content hash (text plus metadata) or the embedding model changes. Removed chunks are deleted.
+
+## 2026-12-08: Contextual chunk headers
+
+Documents are chunked at `##` headings. Small sections, such as a postmortem timeline ("cpu goes down, latency goes up"), matched symptom queries without saying which fault they describe. Every chunk now starts with a line like `[postmortem | service: emailservice | fault: delay] <title> - <section>`, so both keyword and vector search see the context. The header is stripped from tool output, since its fields are returned separately. This was checked by eye on four queries; Day 9 measures it properly.
+
+## 2026-12-08: 127.0.0.1 instead of localhost for Postgres
+
+Every dense search took about 5.1 s, exactly the connect timeout. On Windows `localhost` resolves to IPv6 `::1` first, but Docker publishes Postgres on IPv4 `127.0.0.1` only, so each new connection waited out the timeout. `DATABASE_URL` now uses `127.0.0.1`, and the store keeps one connection open. Dense search: 5,100 ms → about 20 ms.

@@ -8,7 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = "postgresql://incidentlens:change-me@localhost:5433/incidentlens"
+    database_url: str = "postgresql://incidentlens:change-me@127.0.0.1:5433/incidentlens"
 
     openrouter_api_key: str = ""
     llm_model: str = "anthropic/claude-haiku-5.5"

@@ -8,7 +8,7 @@ import json
 import socket
 import threading
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,9 @@ from starlette.testclient import TestClient
 from incidentlens.mcp_server.__main__ import http_app
 from incidentlens.mcp_server.auth import BearerTokenMiddleware, TokenTooWeakError
 from incidentlens.mcp_server.server import build_server
+from incidentlens.retrieval.chunking import chunk_corpus
+from incidentlens.retrieval.corpus import load_corpus
+from incidentlens.retrieval.search import HybridRetriever
 
 IID = "inc-0000beef"
 FAULT = datetime(2024, 1, 1, 12, 0, tzinfo=UTC)
@@ -41,6 +44,8 @@ EXPECTED_TOOLS = {
     "analyze_traces": {"incident_id", "top_k"},
     "get_service_graph": {"incident_id"},
     "query_telemetry_sql": {"incident_id", "query"},
+    "search_knowledge": {"query", "service", "doc_type", "fault_type", "k"},
+    "find_similar_incidents": {"symptoms", "k"},
 }
 
 
@@ -97,8 +102,14 @@ def data_dir(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-async def client(data_dir: Path) -> AsyncIterator[Client]:
-    async with Client(build_server(data_dir)) as c:
+def kb_retriever(make_retriever: Callable[..., HybridRetriever]) -> HybridRetriever:
+    """The real knowledge base, searched with the fake models."""
+    return make_retriever(chunk_corpus(load_corpus()))
+
+
+@pytest.fixture
+async def client(data_dir: Path, kb_retriever: HybridRetriever) -> AsyncIterator[Client]:
+    async with Client(build_server(data_dir, lambda: kb_retriever)) as c:
         yield c
 
 
@@ -176,6 +187,55 @@ async def test_every_tool_runs_and_respects_clock(client: Client) -> None:
 async def test_sql_rejection_comes_back_as_data(client: Client) -> None:
     out = await _call(client, "query_telemetry_sql", incident_id=IID, query="DROP TABLE logs")
     assert out["error"].startswith("rejected") and "schema" in out
+
+
+# --- knowledge tools through MCP ----------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_search_knowledge_with_filters(client: Client) -> None:
+    out = await _call(
+        client, "search_knowledge", query="how to fix it", fault_type="socket",
+        doc_type="runbook", k=2,
+    )  # fmt: skip
+    assert len(out["results"]) == 2
+    assert {r["chunk_id"].split("#")[0] for r in out["results"]} == {"runbooks/socket"}
+    assert len(json.dumps(out)) // 4 < 2000  # token budget
+
+
+@pytest.mark.anyio
+async def test_find_similar_incidents_returns_train_postmortems(client: Client) -> None:
+    out = await _call(client, "find_similar_incidents", symptoms="socket count jumped", k=3)
+    assert len(out["incidents"]) == 3
+    assert all(i["postmortem"].startswith("postmortems/") for i in out["incidents"])
+    assert len({i["past_incident"] for i in out["incidents"]}) == 3
+
+
+@pytest.mark.anyio
+async def test_knowledge_filter_values_are_validated(client: Client) -> None:
+    r = await client.call_tool("search_knowledge", {"query": "x y z", "fault_type": "fire"})
+    assert r.is_error
+
+
+@pytest.mark.anyio
+async def test_knowledge_unavailable_is_a_tool_error(data_dir: Path) -> None:
+    def broken() -> HybridRetriever:
+        raise ConnectionError("db down")
+
+    async with Client(build_server(data_dir, broken)) as c:
+        r = await c.call_tool("search_knowledge", {"query": "anything"})
+        assert r.is_error and "unavailable" in r.content[0].text  # type: ignore[union-attr]
+        ok = await c.call_tool("get_service_graph", {"incident_id": IID})
+        assert not ok.is_error  # telemetry tools keep working
+
+
+@pytest.mark.anyio
+async def test_empty_knowledge_base_is_a_tool_error(
+    data_dir: Path, make_retriever: Callable[..., HybridRetriever]
+) -> None:
+    async with Client(build_server(data_dir, lambda: make_retriever([]))) as c:
+        r = await c.call_tool("find_similar_incidents", {"symptoms": "anything"})
+        assert r.is_error and "ingest" in r.content[0].text  # type: ignore[union-attr]
 
 
 # --- auth -------------------------------------------------------------------------

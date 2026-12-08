@@ -10,10 +10,13 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "pandas>=3.1.2",
     "pyarrow>=26.0.1",
-    "huggingface-hub>=2.6.0",
+    "huggingface-hub>=0.30,<2",
     "duckdb>=2.0.1",
     "drain3>=0.9.11",
     "mcp>=1",
+    "fastembed>=0.7",
+    "bm25s>=0.3.17",
+    "pgvector>=0.5.1",
 ]
 
 [dependency-groups]
@@ -45,9 +48,14 @@ strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = "src"
 
+[[tool.mypy.overrides]]
+module = ["bm25s", "bm25s.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 markers = [
     "integration: needs local services (docker compose up -d)",
+    "models: loads the real embedding/reranker models (~150 MB download; not run in CI)",
 ]
