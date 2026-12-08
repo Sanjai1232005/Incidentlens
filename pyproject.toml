@@ -13,6 +13,7 @@ dependencies = [
     "huggingface-hub>=2.6.0",
     "duckdb>=2.0.1",
     "drain3>=0.9.11",
+    "mcp>=1",
 ]
 
 [dependency-groups]

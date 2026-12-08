@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-This repository is **IncidentLens**, and as of 2026-12-07 Week 1 (Days 1–5) is done: scaffold, data loader, clock, alert, and the metric, log, trace, graph and sandboxed SQL tools in `src/incidentlens/telemetry/`. Everything below comes from the project plan, which is the source of truth for scope, schedule and design. A condensed markdown copy is in `docs/plan/` as five files (start at `docs/plan/1-overview.md`; the day-by-day schedule is in `4-schedule-and-deployment.md`); the original is `C:\Users\sanja\Documents\IncidentLens_Project_Plan.pdf`. Once code lands, update this file to match what was actually built and remove anything that turned out differently.
+This repository is **IncidentLens**, and as of 2026-12-08 Days 1–6 are done: scaffold, data loader, clock, alert, the metric, log, trace, graph and sandboxed SQL tools in `src/incidentlens/telemetry/`, and the MCP server in `src/incidentlens/mcp_server/` (see `docs/mcp.md`). Everything below comes from the project plan, which is the source of truth for scope, schedule and design. A condensed markdown copy is in `docs/plan/` as five files (start at `docs/plan/1-overview.md`; the day-by-day schedule is in `4-schedule-and-deployment.md`); the original is `C:\Users\sanja\Documents\IncidentLens_Project_Plan.pdf`. Once code lands, update this file to match what was actually built and remove anything that turned out differently.
 
 IncidentLens is an evidence-grounded multi-agent system for incident root-cause analysis (RCA). It replays recorded failures from the RCAEval RE2 Online Boutique benchmark and identifies the root-cause service and fault type (cpu / memory / disk / delay / loss / socket). Every claim must cite stored evidence. It proposes a remediation that runs only after human approval, and is measured against baselines.
 
@@ -17,6 +17,7 @@ Day 1 scaffold exists (uv, Postgres, CI). Eval, demo scripts and `web/` are stil
 - Unit tests only (no Docker): `uv run pytest -m "not integration"`
 - Lint / types: `uv run ruff check .`, `uv run mypy src`
 - Tests: `uv run pytest`; single test: `uv run pytest tests/unit/test_x.py::test_name`
+- MCP server: `uv run python -m incidentlens.mcp_server` (stdio, no token) or `... --http` (http://127.0.0.1:8765/mcp, needs `MCP_TOKEN` ≥32 chars in `.env`). Use `npx @modelcontextprotocol/inspector@latest`; the cached 0.15 can't send headers.
 - Prepare data: `uv run python -m incidentlens.data.prepare` (dev split by default; `--splits train dev --limit 0` for more). Check tools against dev answers: `uv run python -m eval.check_tools`
 - Evaluation (planned): `uv run python -m eval.run_eval --config C2 --split test` (configs C0–C4, splits train/dev/test)
 - AWS live demo backend: `scripts/demo_up.ps1` / `scripts/demo_down.ps1` (start/stop the EC2 instance)
@@ -25,12 +26,12 @@ The developer works on Windows 11 with WSL2, Docker Desktop and Node 20+. The fr
 
 ## Architecture (the big picture)
 
-The request flow is: React (Vite) UI → FastAPI (REST + SSE) → LangGraph workflow → **MCP client** → IncidentLens MCP server (FastMCP, streamable HTTP, bearer token) → DuckDB over Parquet (telemetry) and the hybrid retriever (bm25s + pgvector + RRF + MiniLM cross-encoder). State, evidence, checkpoints, vectors and LLM cost logs all live in one Postgres database.
+The request flow is: React (Vite) UI → FastAPI (REST + SSE) → LangGraph workflow → **MCP client** → IncidentLens MCP server (official `mcp` SDK 2.x `MCPServer`, formerly FastMCP; streamable HTTP with a static bearer token, or stdio) → DuckDB over Parquet (telemetry) and the hybrid retriever (bm25s + pgvector + RRF + MiniLM cross-encoder). State, evidence, checkpoints, vectors and LLM cost logs all live in one Postgres database.
 
 Key boundaries that span modules:
 
 - **Agents get tools only through MCP** (via `langchain-mcp-adapters`), never by importing `telemetry/` directly. This keeps the data backend swappable (replay now, Prometheus or Loki later) and lets Claude Desktop use the same tools.
-- **The telemetry tools are deterministic and use no LLM** (`telemetry/`: MAD z-score anomaly scan, Drain3 log templates, trace edge degradation, service graph, read-only SQL). They return compact JSON of roughly 2K tokens or less. The LLM never sees raw logs, metrics or traces.
+- **The telemetry tools are deterministic and use no LLM** (`telemetry/`: MAD z-score anomaly scan, Drain3 log templates, trace edge degradation, service graph, read-only SQL). They return compact JSON of roughly 2K tokens or less (the MCP server sends it unindented; keep it that way). The LLM never sees raw logs, metrics or traces.
 - **Incident clock:** "now" is the fault injection time + 5 minutes. Every tool must filter to timestamps ≤ now. Any new tool or SQL path must respect this.
 - **Evidence store:** every tool result is saved to the `evidence` table with an ID. Agent `Finding`s and `RCAReport.hypotheses[].evidence_ids` must cite existing IDs. The verifier checks this in code: IDs exist, services exist, timestamps are valid. It then adds an LLM critique and can send the run back to the planner, at most 2 times.
 - **The LangGraph graph** runs: triage → planner → metrics/logs/traces investigators **in parallel via Send**, each restricted to its own tools → synthesizer (Pydantic `RCAReport`) → verifier → report + remediation → **interrupt for human approval** (Postgres checkpointer, must survive a server restart) → allowlisted action executor (GitHub issue or postmortem draft) → memory writer.

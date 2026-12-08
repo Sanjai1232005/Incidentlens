@@ -55,3 +55,15 @@ Faulty service rank across 15 dev incidents. Metric scan: top-1 13/15, top-3 15/
 4. **Output:** text cells are cut at 200 characters and labelled untrusted.
 
 Errors come back as tool output with the table schema, so the agent can correct its query. Building the sandbox copies about 680K rows and takes about 0.4 s per call. That's acceptable for now; it could be cached per incident if it matters later.
+
+## 2026-12-08: MCP server on the official SDK, with a static bearer token
+
+The plan named FastMCP. The official `mcp` package (2.3) has absorbed it as `MCPServer`, and `langchain-mcp-adapters` already depends on that package, so there is one MCP library instead of two. The SDK's built-in auth expects a full OAuth authorization server, which is too much for one agent client and a demo. HTTP requests therefore pass through a small ASGI wrapper that compares `Authorization: Bearer <MCP_TOKEN>` in constant time. The server refuses to start with a token under 32 characters and binds to localhost by default. stdio (Claude Desktop, Claude Code) needs no token, because the client starts the server as its own child process.
+
+## 2026-12-08: Tool results are sent as compact JSON
+
+By default the SDK turns a returned dict into indented JSON text, which is what the LLM reads. Tools now return a `CallToolResult` with unindented JSON text plus the same data as structured content. On a dev incident this cut tool output by 25–43% (traces: ~617 → ~353 tokens) at no cost. Tool descriptions are also flattened to one line.
+
+## 2026-12-08: get_incident_context shows only what is known at "now"
+
+The manifest holds the split name and the recording's end time. Neither is something an on-call engineer would know, and the split would hint at evaluation structure. The context tool returns the services, "now", the window and baseline ranges, and the alert, and nothing else. `list_incidents` returns opaque IDs only.
