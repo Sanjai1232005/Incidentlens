@@ -14,8 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx2
-import numpy as np
-import pandas as pd
 import pytest
 import uvicorn
 from mcp import Client
@@ -47,58 +45,6 @@ EXPECTED_TOOLS = {
     "search_knowledge": {"query", "service", "doc_type", "fault_type", "k"},
     "find_similar_incidents": {"symptoms", "k"},
 }
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
-
-
-@pytest.fixture
-def data_dir(tmp_path: Path) -> Path:
-    rng = np.random.default_rng(0)
-    ts = pd.date_range(FAULT - timedelta(minutes=15), FAULT + timedelta(minutes=10), freq="1s")
-    after = ts >= pd.Timestamp(FAULT)
-    metrics = pd.concat(
-        [
-            pd.DataFrame(
-                {"ts": ts, "service": "paymentservice", "metric": "cpu",
-                 "value": np.where(after, 1.0, 0.1) + rng.normal(0, 0.01, len(ts))}
-            ),
-            pd.DataFrame(
-                {"ts": ts, "service": "cartservice", "metric": "cpu",
-                 "value": 0.2 + rng.normal(0, 0.01, len(ts))}
-            ),
-        ]
-    )  # fmt: skip
-    logs = pd.DataFrame(
-        {
-            "ts": ts,
-            "service": "cartservice",
-            "message": ["FUTURE row" if t > FAULT + timedelta(minutes=5) else "ok" for t in ts],
-        }
-    )
-    traces = pd.DataFrame(
-        {"ts": ts, "trace_id": [f"t{i}" for i in range(len(ts))],
-         "span_id": [f"s{i}" for i in range(len(ts))], "parent_span_id": None,
-         "service": "frontend", "duration_us": 1000, "status_code": 0}
-    )  # fmt: skip
-    d = tmp_path / IID
-    d.mkdir()
-    metrics.to_parquet(d / "metrics.parquet", index=False)
-    logs.to_parquet(d / "logs.parquet", index=False)
-    traces.to_parquet(d / "traces.parquet", index=False)
-    manifest = {
-        "incident_id": IID,
-        "system": "online-boutique",
-        "split": "dev",
-        "time_end": (FAULT + timedelta(minutes=10)).isoformat(),
-        "fault_ts": FAULT.isoformat(),
-        "services": ["cartservice", "frontend", "paymentservice"],
-    }
-    (d / "manifest.json").write_text(json.dumps(manifest))
-    (tmp_path / "not-an-incident").mkdir()
-    return tmp_path
 
 
 @pytest.fixture
