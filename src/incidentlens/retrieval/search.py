@@ -59,6 +59,10 @@ class HybridRetriever:
     def size(self) -> int:
         return len(self._chunks)
 
+    @property
+    def chunks(self) -> list[Chunk]:
+        return list(self._chunks)
+
     def bm25(self, query: str, filters: Filters, n: int = CANDIDATES) -> list[str]:
         tokens = _tokenize([query])[0]
         if not self._chunks or not tokens:

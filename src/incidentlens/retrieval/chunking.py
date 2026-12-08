@@ -64,9 +64,10 @@ def context_header(meta: dict[str, str]) -> str:
     return f"[{' | '.join(parts)}] {meta['title']}"
 
 
-def chunk_document(doc: Document) -> list[Chunk]:
+def chunk_document(doc: Document, with_header: bool = True) -> list[Chunk]:
+    """`with_header=False` exists only for the Day 9 ablation (title + heading only)."""
     m = doc.meta
-    header = context_header(m)
+    header = context_header(m) if with_header else m["title"]
     return [
         Chunk(
             chunk_id=f"{doc.doc_id}#{i}",
@@ -83,5 +84,5 @@ def chunk_document(doc: Document) -> list[Chunk]:
     ]
 
 
-def chunk_corpus(docs: list[Document]) -> list[Chunk]:
-    return [c for d in docs for c in chunk_document(d)]
+def chunk_corpus(docs: list[Document], with_header: bool = True) -> list[Chunk]:
+    return [c for d in docs for c in chunk_document(d, with_header)]

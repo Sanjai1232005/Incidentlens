@@ -54,6 +54,7 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # so tests can import the eval/ package
 addopts = "-ra --strict-markers"
 markers = [
     "integration: needs local services (docker compose up -d)",

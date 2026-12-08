@@ -36,16 +36,17 @@ class Reranker(Protocol):
 class FastEmbedEmbedder:
     model_name = EMBED_MODEL
 
-    def __init__(self) -> None:
+    def __init__(self, query_prefix: str = QUERY_PREFIX) -> None:
         from fastembed import TextEmbedding
 
         self._model = TextEmbedding(EMBED_MODEL, cache_dir=str(CACHE_DIR))
+        self._prefix = query_prefix
 
     def embed_passages(self, texts: Sequence[str]) -> np.ndarray:
         return np.array(list(self._model.embed(list(texts))), dtype=np.float32)
 
     def embed_query(self, text: str) -> np.ndarray:
-        return np.array(next(iter(self._model.embed([QUERY_PREFIX + text]))), dtype=np.float32)
+        return np.array(next(iter(self._model.embed([self._prefix + text]))), dtype=np.float32)
 
 
 class FastEmbedReranker:
