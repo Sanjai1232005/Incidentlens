@@ -50,7 +50,7 @@ export function useInvestigation(runId: string) {
         if (es.readyState === EventSource.CLOSED) close()
         return
       }
-      const e = JSON.parse(msg.data) as StreamEvent
+      const e = { ...(JSON.parse(msg.data) as StreamEvent), receivedAt: Date.now() }
       dispatch(e)
       if (REFRESH_ON.has(e.type)) scheduleRefresh()
       if (e.type === 'finished' || e.type === 'error' || e.type === 'snapshot') close()

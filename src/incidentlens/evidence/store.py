@@ -123,6 +123,15 @@ class EvidenceStore(Protocol):
     def list_runs(self, agent: str, limit: int = 50) -> list[dict[str, Any]]: ...
 
 
+def _top(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The top-ranked hypothesis, in brief, for run lists."""
+    hyps = (report or {}).get("hypotheses") or []
+    if not hyps:
+        return None
+    h = hyps[0]
+    return {k: h.get(k) for k in ("component", "fault_type", "confidence")}
+
+
 class MemoryEvidenceStore:
     def __init__(self) -> None:
         self.runs: dict[str, dict[str, Any]] = {}
@@ -179,9 +188,11 @@ class MemoryEvidenceStore:
         for run_id, run in reversed(self.runs.items()):
             info: RunInfo = run["info"]
             if info.agent == agent:
+                report = self.reports.get(run_id)
                 out.append({"run_id": run_id, "incident_id": info.incident_id,
                             "status": run["status"], "cost_usd": run.get("cost_usd", 0.0),
-                            "started_at": None})  # fmt: skip
+                            "started_at": None,
+                            "top": _top(report[0] if report else None)})  # fmt: skip
         return out[:limit]
 
 
@@ -308,14 +319,16 @@ class PostgresEvidenceStore:
         rows = (
             self._c()
             .execute(
-                """SELECT run_id, incident_id, status, cost_usd, started_at FROM investigations
-               WHERE agent = %s ORDER BY started_at DESC, run_id LIMIT %s""",
+                """SELECT i.run_id, i.incident_id, i.status, i.cost_usd, i.started_at,
+                      r.report_json -> 'hypotheses' -> 0
+               FROM investigations i LEFT JOIN reports r USING (run_id)
+               WHERE i.agent = %s ORDER BY i.started_at DESC, i.run_id LIMIT %s""",
                 (agent, limit),
             )
             .fetchall()
         )
         return [
             {"run_id": r, "incident_id": i, "status": st, "cost_usd": float(c),
-             "started_at": t.isoformat()}
-            for r, i, st, c, t in rows
+             "started_at": t.isoformat(), "top": _top({"hypotheses": [h]} if h else None)}
+            for r, i, st, c, t, h in rows
         ]  # fmt: skip

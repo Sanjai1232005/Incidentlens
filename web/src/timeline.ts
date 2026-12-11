@@ -17,7 +17,9 @@ export interface Entry {
   title: string
   detail?: string
   evidenceId?: string
+  tool?: string
   tone: Tone
+  at?: number // ms since the first live event (live streams only)
 }
 
 export interface TimelineState {
@@ -25,9 +27,17 @@ export interface TimelineState {
   lastSeq: number
   done: boolean // a terminal event arrived: stop listening
   snapshot: boolean // the server had no live history (e.g. after a restart)
+  nodes: string[] // graph nodes that finished, in order (repeats allowed)
+  t0?: number // arrival time of the first event (ms epoch)
 }
 
-export const initialTimeline: TimelineState = { entries: [], lastSeq: -1, done: false, snapshot: false }
+export const initialTimeline: TimelineState = {
+  entries: [],
+  lastSeq: -1,
+  done: false,
+  snapshot: false,
+  nodes: [],
+}
 
 const NODE_TITLES: Record<string, string> = {
   triage: 'Triage gathered the incident context',
@@ -64,6 +74,7 @@ function toEntry(e: StreamEvent, key: string): Entry | null {
         title: `${String(e.id)} · ${String(e.tool)}`,
         detail: describeArgs(e.args),
         evidenceId: String(e.id),
+        tool: String(e.tool),
         tone: e.error ? 'bad' : 'neutral',
       }
     case 'awaiting_approval':
@@ -109,16 +120,22 @@ export function reduce(state: TimelineState, e: StreamEvent): TimelineState {
   }
   const lastSeq = typeof e.seq === 'number' ? e.seq : state.lastSeq
   const done = state.done || TERMINAL.has(e.type)
+  const received = typeof e.receivedAt === 'number' ? e.receivedAt : undefined
+  const t0 = state.t0 ?? (e.type === 'ping' ? undefined : received)
+  const nodes = e.type === 'step' ? [...state.nodes, String(e.node)] : state.nodes
   // The server reports the pause twice (graph interrupt, then run end): show it once.
   const prev = state.entries.at(-1)
   if (e.type === 'awaiting_approval' && prev?.kind === 'awaiting') {
-    return { ...state, lastSeq, done }
+    return { ...state, lastSeq, done, t0, nodes }
   }
   const entry = toEntry(e, `s${lastSeq}-${state.entries.length}`)
+  if (entry && received !== undefined && t0 !== undefined) entry.at = received - t0
   return {
     ...state,
     lastSeq,
     done,
+    t0,
+    nodes,
     entries: entry ? [...state.entries, entry] : state.entries,
   }
 }
@@ -140,6 +157,7 @@ export function fromStored(run: RunStatus): Entry[] {
     title: `${ev.id} · ${ev.tool}`,
     detail: describeArgs(ev.args),
     evidenceId: ev.id,
+    tool: ev.tool,
     tone: ev.error ? 'bad' : 'neutral',
   }))
   run.approvals.forEach((a, i) => {

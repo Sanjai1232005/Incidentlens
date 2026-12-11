@@ -20,6 +20,7 @@ export interface RunSummary {
   status: string
   cost_usd: number
   started_at: string | null
+  top: { component: string; fault_type: FaultType; confidence: number } | null
 }
 
 export interface Hypothesis {

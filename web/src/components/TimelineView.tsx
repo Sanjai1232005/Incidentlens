@@ -1,12 +1,24 @@
+import { useEffect, useRef } from 'react'
+
 import type { Entry } from '../timeline'
+import { seriesOf } from '../styles'
+import { ToolIcon } from './ui'
 
 const DOT: Record<Entry['tone'], string> = {
-  neutral: 'bg-slate-300',
-  info: 'bg-sky-500',
-  good: 'bg-emerald-500',
-  warn: 'bg-amber-500',
-  bad: 'bg-rose-500',
+  neutral: 'bg-slate-500',
+  info: 'bg-sky-400',
+  good: 'bg-emerald-400',
+  warn: 'bg-amber-400',
+  bad: 'bg-rose-400',
 }
+const SERIES_TEXT: Record<string, string> = {
+  E: 'text-slate-300',
+  M: 'text-sky-300',
+  L: 'text-amber-300',
+  T: 'text-violet-300',
+}
+
+const fmtAt = (ms?: number) => (ms === undefined ? '' : `+${(ms / 1000).toFixed(1)}s`)
 
 export default function TimelineView({ entries, live, onEvidence, selected }: {
   entries: Entry[]
@@ -14,35 +26,65 @@ export default function TimelineView({ entries, live, onEvidence, selected }: {
   onEvidence: (id: string) => void
   selected: string | null
 }) {
+  const end = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    if (live) end.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [entries.length, live])
+
   if (entries.length === 0) {
     return <p className="text-sm text-slate-500">{live ? 'Waiting for the first event…' : 'No events.'}</p>
   }
   return (
-    <ol className="relative space-y-0.5 border-l border-slate-200 pl-4">
+    <ol className="relative max-h-[70vh] space-y-0.5 overflow-y-auto pr-1">
+      <span className="absolute bottom-2 left-[9px] top-2 w-px bg-gradient-to-b from-slate-700 via-slate-700/60 to-transparent" />
       {entries.map((e) => {
-        const clickable = e.evidenceId !== undefined
-        const Tag = clickable ? 'button' : 'div'
-        return (
-          <li key={e.key} className="relative">
-            <span className={`absolute -left-[21px] top-2.5 size-2.5 rounded-full ring-2 ring-white ${DOT[e.tone]}`} />
-            <Tag
-              {...(clickable ? { type: 'button' as const, onClick: () => onEvidence(e.evidenceId!) } : {})}
-              className={`block w-full rounded px-2 py-1 text-left ${
-                clickable ? 'hover:bg-indigo-50' : ''
-              } ${selected && e.evidenceId === selected ? 'bg-indigo-50' : ''}`}
-            >
-              <span className={`text-sm ${e.kind === 'evidence' ? 'font-mono text-xs text-slate-800' : 'font-medium text-slate-800'}`}>
-                {e.title}
+        const isEvidence = e.evidenceId !== undefined
+        const body = (
+          <>
+            <span className="relative z-10 mt-0.5 grid size-[19px] shrink-0 place-items-center rounded-full bg-slate-900 ring-1 ring-white/10">
+              {isEvidence ? (
+                <ToolIcon tool={e.tool ?? ''} className={`size-3 ${SERIES_TEXT[seriesOf(e.evidenceId!)] ?? 'text-slate-300'}`} />
+              ) : (
+                <span className={`size-2 rounded-full ${DOT[e.tone]}`} />
+              )}
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-baseline justify-between gap-2">
+                <span className={isEvidence ? 'font-mono text-xs text-slate-200' : 'text-[13px] font-medium text-slate-100'}>
+                  {e.title}
+                </span>
+                <span className="tabular shrink-0 font-mono text-[10px] text-slate-500">{fmtAt(e.at)}</span>
               </span>
-              {e.detail && <span className="block truncate text-xs text-slate-500" title={e.detail}>{e.detail}</span>}
-            </Tag>
+              {e.detail && (
+                <span className="block truncate font-mono text-[11px] text-slate-500" title={e.detail}>
+                  {e.detail}
+                </span>
+              )}
+            </span>
+          </>
+        )
+        const cls = `flex w-full items-start gap-2.5 rounded-lg px-1 py-1.5 text-left transition-colors ${
+          selected && e.evidenceId === selected ? 'bg-indigo-500/15 ring-1 ring-indigo-400/30' : ''
+        }`
+        return (
+          <li key={e.key} className="animate-enter">
+            {isEvidence ? (
+              <button type="button" onClick={() => onEvidence(e.evidenceId!)} className={`${cls} hover:bg-white/[0.04]`}>
+                {body}
+              </button>
+            ) : (
+              <div className={cls}>{body}</div>
+            )}
           </li>
         )
       })}
       {live && (
-        <li className="relative">
-          <span className="absolute -left-[21px] top-2.5 size-2.5 animate-ping rounded-full bg-sky-400" />
-          <span className="px-2 text-xs text-slate-500">listening…</span>
+        <li ref={end} className="flex items-center gap-2.5 px-1 py-1.5">
+          <span className="relative z-10 grid size-[19px] place-items-center">
+            <span className="absolute size-3 animate-ping rounded-full bg-indigo-400/60" />
+            <span className="size-2 rounded-full bg-indigo-400" />
+          </span>
+          <span className="text-xs text-slate-500">listening for events…</span>
         </li>
       )}
     </ol>

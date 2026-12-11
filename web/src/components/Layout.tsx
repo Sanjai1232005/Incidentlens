@@ -1,21 +1,24 @@
+import { BarChart3, KeyRound, ListChecks, Radar, ShieldCheck, Siren } from 'lucide-react'
 import { useState } from 'react'
 import { NavLink, Outlet } from 'react-router'
 
 import { api, getInvite, setInvite } from '../api'
 import { ConfigContext } from '../config'
 import { useLoad } from '../hooks'
-import { Badge } from './ui'
 
-const link = ({ isActive }: { isActive: boolean }) =>
-  `rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
-    isActive ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
-  }`
+const NAV = [
+  { to: '/', label: 'Incidents', icon: Siren, end: true },
+  { to: '/investigations', label: 'Investigations', icon: ListChecks, end: false },
+  { to: '/results', label: 'Results', icon: BarChart3, end: false },
+]
 
 function InviteField() {
   const [value, setValue] = useState(getInvite())
   return (
-    <label className="flex items-center gap-2 text-xs text-slate-600">
-      Invite code
+    <label className="block space-y-1">
+      <span className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.12em] text-slate-500">
+        <KeyRound className="size-3" /> Invite code
+      </span>
       <input
         type="password"
         value={value}
@@ -23,44 +26,96 @@ function InviteField() {
           setValue(e.target.value)
           setInvite(e.target.value)
         }}
-        className="w-28 rounded border border-slate-300 px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
+        className="w-full rounded-md bg-slate-950/70 px-2 py-1 text-xs ring-1 ring-white/10 focus:outline-none focus:ring-indigo-500/70"
       />
     </label>
   )
 }
 
+function ModeCard({ mode, error }: { mode?: string; error: unknown }) {
+  if (error) {
+    return (
+      <div className="rounded-lg bg-rose-500/10 p-3 ring-1 ring-rose-500/25">
+        <p className="text-xs font-semibold text-rose-200">API unreachable</p>
+        <p className="mt-0.5 text-[11px] text-rose-300/80">Start it on port 8000.</p>
+      </div>
+    )
+  }
+  if (!mode) return null
+  const live = mode === 'live'
+  return (
+    <div className={`rounded-lg p-3 ring-1 ${live ? 'bg-amber-500/10 ring-amber-500/25' : 'bg-emerald-500/[0.07] ring-emerald-500/20'}`}>
+      <p className={`flex items-center gap-1.5 text-xs font-semibold ${live ? 'text-amber-200' : 'text-emerald-200'}`}>
+        <span className={`size-1.5 rounded-full ${live ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+        {live ? 'Live LLM' : 'Replay mode · $0'}
+      </p>
+      <p className="mt-1 text-[11px] leading-snug text-slate-400">
+        {live ? 'New model calls are paid; the budget guard applies.' : 'Only cached model replies are replayed. Nothing is spent.'}
+      </p>
+    </div>
+  )
+}
+
 export default function Layout() {
   const cfg = useLoad(api.config)
-  const mode = cfg.data?.llm_mode
   return (
     <ConfigContext.Provider value={cfg.data}>
-      <div className="min-h-screen">
-        <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/90 backdrop-blur">
-          <div className="mx-auto flex max-w-[1400px] items-center gap-6 px-6 py-3">
-            <NavLink to="/" className="flex items-center gap-2">
-              <span className="grid size-7 place-items-center rounded-md bg-indigo-600 text-sm font-bold text-white">IL</span>
-              <span className="text-base font-semibold tracking-tight">IncidentLens</span>
-            </NavLink>
-            <nav className="flex gap-1">
-              <NavLink to="/" end className={link}>Incidents</NavLink>
-              <NavLink to="/investigations" className={link}>Investigations</NavLink>
-              <NavLink to="/results" className={link}>Results</NavLink>
-            </nav>
-            <div className="ml-auto flex items-center gap-4">
-              {cfg.data?.invite_required && <InviteField />}
-              {cfg.error ? (
-                <Badge tone="bad" title="Is the API server running on port 8000?">API unreachable</Badge>
-              ) : mode === 'live' ? (
-                <Badge tone="warn" title="New model calls are made and paid for (budget guard applies)">Live LLM</Badge>
-              ) : mode ? (
-                <Badge tone="info" title="Only cached model replies are replayed: runs cost $0">Replay mode · $0</Badge>
-              ) : null}
-            </div>
+      <div className="flex min-h-screen">
+        <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col border-r border-white/[0.06] bg-slate-950/70 px-4 py-5 backdrop-blur md:flex">
+          <NavLink to="/" className="flex items-center gap-2.5 px-2">
+            <span className="grid size-8 place-items-center rounded-lg bg-gradient-to-br from-indigo-500 to-cyan-500 shadow-lg shadow-indigo-500/30">
+              <Radar className="size-4.5 text-white" />
+            </span>
+            <span>
+              <span className="block text-sm font-semibold tracking-tight text-white">IncidentLens</span>
+              <span className="block text-[11px] text-slate-500">Evidence-grounded RCA</span>
+            </span>
+          </NavLink>
+          <nav className="mt-8 space-y-1">
+            {NAV.map(({ to, label, icon: Icon, end }) => (
+              <NavLink
+                key={to}
+                to={to}
+                end={end}
+                className={({ isActive }) =>
+                  `group flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm font-medium transition-colors ${
+                    isActive
+                      ? 'bg-indigo-500/15 text-white ring-1 ring-indigo-400/20'
+                      : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-100'
+                  }`
+                }
+              >
+                <Icon className="size-4" />
+                {label}
+              </NavLink>
+            ))}
+          </nav>
+          <div className="mt-auto space-y-3">
+            {cfg.data?.invite_required && <InviteField />}
+            <ModeCard mode={cfg.data?.llm_mode} error={cfg.error} />
+            <p className="flex items-center gap-1.5 px-1 text-[11px] text-slate-500">
+              <ShieldCheck className="size-3.5" /> Actions run only after approval
+            </p>
           </div>
-        </header>
-        <main className="mx-auto max-w-[1400px] px-6 py-6">
-          <Outlet />
-        </main>
+        </aside>
+
+        <div className="min-w-0 flex-1">
+          {/* compact top bar on small screens */}
+          <header className="flex items-center gap-3 border-b border-white/[0.06] px-4 py-3 md:hidden">
+            <Radar className="size-5 text-indigo-400" />
+            <span className="font-semibold">IncidentLens</span>
+            <nav className="ml-auto flex gap-3 text-sm">
+              {NAV.map(({ to, label, end }) => (
+                <NavLink key={to} to={to} end={end} className={({ isActive }) => (isActive ? 'text-white' : 'text-slate-400')}>
+                  {label}
+                </NavLink>
+              ))}
+            </nav>
+          </header>
+          <main className="mx-auto max-w-[1500px] px-5 py-6 lg:px-8">
+            <Outlet />
+          </main>
+        </div>
       </div>
     </ConfigContext.Provider>
   )

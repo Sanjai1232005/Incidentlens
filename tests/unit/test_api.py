@@ -88,6 +88,7 @@ async def test_full_journey(api: tuple[httpx.AsyncClient, Services]) -> None:
     listed = (await c.get("/investigations")).json()
     assert [r["run_id"] for r in listed] == [run_id]
     assert listed[0]["status"] == "awaiting_approval"
+    assert listed[0]["top"]["component"] == "paymentservice"
 
     ev = await c.get(f"/investigations/{run_id}/evidence/M1")
     assert ev.status_code == 200 and ev.json()["tool"] == "scan_metric_anomalies"

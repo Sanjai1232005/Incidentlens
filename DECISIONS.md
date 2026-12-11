@@ -369,3 +369,19 @@ A decision **claims** the run (status `executing`) before any await, so two conc
 **Untrusted output in the browser.** Evidence is shown as text in a `<pre>` (React escapes it), with a label saying it is untrusted tool output. Nothing in it is rendered as HTML or acted on. Approvals stay server-enforced: the UI only sends a `Decision`, and the server re-checks the allowlist and logs every step.
 
 **Verified in a real browser** (Edge driven by Playwright from outside the repo, replay mode, $0): incidents → Investigate → first stream event after 1.9 s → paused for approval after 10.6 s → citation opens the stored tool result → approve one of two proposals → completed. Separately, a run was paused, the API process killed and restarted, and the page showed the stored timeline and approval form; rejecting it then finished the run. No browser console errors in either run.
+
+## 2026-12-11: UI redesign
+
+The first UI was correct but plain. The redesign keeps the same data flow and API and changes only the presentation:
+- **Dark console theme**, with Inter and JetBrains Mono bundled through `@fontsource` (no third-party font requests) and lucide icons.
+- **Agent workflow stepper** (`web/src/pipeline.ts`, a pure function with tests). It shows each LangGraph stage as pending, active, waiting, done, failed or skipped, and the investigators' evidence counts. It combines the streamed node completions with the stored run state, so it is also right for runs reopened after a restart and for evaluation runs, which skip approval.
+- **Root-cause verdict card** with a confidence ring. The alternatives are collapsible, and the critic's verdict is shown as an "evidence support" badge.
+- **Tabs** (root cause, investigators, verifier, actions and audit) replace one long page.
+- **Timeline** gets tool icons and arrival times relative to the first event.
+- **Evidence** is grouped by series (E/M/L/T, colour-coded everywhere) and shown as syntax-highlighted JSON. The highlighter (`jsonTokens.ts`, tested) only splits text into React text nodes, so untrusted output is still never treated as HTML.
+- **Incident cards** show the latest verdict. `GET /investigations` now includes each run's top hypothesis (component, fault type, confidence).
+- **Results charts:**
+  - Accuracy metrics share a 0–1 scale, so they go in one grouped bar chart.
+  - Cost and latency get separate charts, because they have different units (never a dual axis).
+  - Colours follow the configuration in a fixed order (C0 blue, C1 orange, C2 aqua; dataviz reference palette, dark steps). The palette was validated against the card surface with all pairs checked, and it passed.
+  - The charts have a legend, hover tooltips and the full table below them.
