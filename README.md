@@ -4,7 +4,7 @@ An evidence-grounded multi-agent system for automated incident root-cause analys
 
 IncidentLens replays recorded microservice failures from the [RCAEval](https://github.com/phamquiluan/RCAEval) benchmark. It works out which service broke and how, cites stored evidence for every claim, and proposes a fix that runs only after a human approves it. Accuracy, cost and latency are measured against baselines.
 
-> **Status:** week 2 in progress: data loader, deterministic telemetry tools, a knowledge base with hybrid search, and an MCP server exposing them ([how to connect](docs/mcp.md)). Results will appear here only from completed evaluation runs.
+> **Status:** week 3 in progress. Built so far: deterministic telemetry tools behind an MCP server ([how to connect](docs/mcp.md)), a knowledge base with hybrid search, single-agent and multi-agent (LangGraph) investigators with an evidence store and verifier, an evaluation harness, an HTTP API with human approval that survives restarts, and a web UI. Results appear here only from completed evaluation runs.
 
 The full plan is in [`docs/plan/`](docs/plan/1-overview.md).
 
@@ -46,3 +46,12 @@ Lint and type-check:
 ```bash
 uv run ruff check . && uv run ruff format --check . && uv run mypy src tests
 ```
+
+## Run the app locally
+
+```bash
+uv run python -m incidentlens.api --port 8000   # API; replay mode by default ($0)
+cd web && npm ci && npm run dev                  # UI on http://localhost:5173
+```
+
+Pick a dev incident and select **Investigate**. The timeline streams each agent step and tool call. Hypothesis cards link every citation to the stored tool result. The run then pauses until you approve or reject the proposed actions. In replay mode (`API_LLM_MODE=cache-only`, the default) the server answers only from cached model replies, so dev incidents replay for $0 and anything uncached stops with a cache-miss error. See [`web/README.md`](web/README.md).

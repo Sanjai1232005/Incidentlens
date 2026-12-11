@@ -348,3 +348,24 @@ A decision **claims** the run (status `executing`) before any await, so two conc
 **Restart-and-resume, verified two ways:**
 1. **Automated:** `tests/integration/test_restart_resume.py`. A separate OS process runs the investigation until it pauses and exits; a fresh process resumes from Postgres with an empty fake LLM, which is never called.
 2. **Manual, on the real server:** uvicorn plus the Postgres checkpointer, a dev incident replayed from the cache. The run paused, the server process was hard-killed, and a new server showed the pending approval, accepted it, finished, and refused a second decision with 409. All 9 LLM calls were cache hits, so it cost $0.
+
+## 2026-12-11: Web UI (Day 17)
+
+**Stack.** React 19 + Vite + TypeScript, React Router 7 (`createBrowserRouter`) and Tailwind 4. shadcn/ui, which the plan lists, is left out: the UI needs about ten small components (badges, cards, chips), and hand-written Tailwind ones avoid a component generator and Radix dependencies. Routes are client-side, so the static host must serve `index.html` for unknown paths (a CloudFront error response, Day 19).
+
+**Same origin in development.** Vite proxies `/api` to the API on 127.0.0.1:8000, so local development needs no CORS. A deployed build calls `VITE_API_BASE`, and the API adds CORS headers only for origins listed in `API_CORS_ORIGINS` (GET/POST, `Content-Type` and `X-Invite-Code` only). By default the list is empty, so no CORS headers are sent.
+
+**Live view = stream + stored state.** The page opens the SSE stream and renders its events as a timeline. After events that change stored state (steps, pause, decision, action, end), it refetches `GET /investigations/{id}`, debounced, and it also polls while a run is active in case the stream drops. Event `seq` numbers drop events replayed when the browser reconnects. The server announces the pause twice (graph interrupt, then end of run), and the timeline shows it once. The stream is closed on `finished`/`error`: otherwise `EventSource` would reconnect forever. After an API restart the server has no live history and sends a `snapshot`. The page then rebuilds the timeline from Postgres (evidence + audit log) and marks it "stored". The timeline logic is a pure reducer with Vitest tests.
+
+**API additions for the UI**, all read-only:
+- `GET /config`: LLM mode and whether an invite code is needed (shows the "Replay mode · $0" badge)
+- `GET /incidents` now includes public manifest fields (split, system, time window, fault time, services). The manifest holds no answers, and only listed fields are passed on.
+- `GET /investigations`: recent multi-agent runs, including evaluation runs
+- `GET /investigations/{id}` gains `progress` (plan, investigator findings, critique, re-plans, actions), read from the LangGraph checkpoint, so it survives restarts
+- `GET /results`: the latest complete eval per config and split, **meta and summary only**. Per-incident rows hold the ground-truth answers, so the API never sends them.
+
+**Fixed a race found while testing.** The `propose` node set the status to `awaiting_approval` before the graph had actually paused. A client polling in that gap saw the status with no pending approval (`test_full_journey` failed about 1 in 4 runs; the UI would show a paused run without its approval form). The node no longer sets the status. `run()` sets it once the graph is paused, which is also the moment the `awaiting_approval` event goes out.
+
+**Untrusted output in the browser.** Evidence is shown as text in a `<pre>` (React escapes it), with a label saying it is untrusted tool output. Nothing in it is rendered as HTML or acted on. Approvals stay server-enforced: the UI only sends a `Decision`, and the server re-checks the allowlist and logs every step.
+
+**Verified in a real browser** (Edge driven by Playwright from outside the repo, replay mode, $0): incidents → Investigate → first stream event after 1.9 s → paused for approval after 10.6 s → citation opens the stored tool result → approve one of two proposals → completed. Separately, a run was paused, the API process killed and restarted, and the page showed the stored timeline and approval form; rejecting it then finished the run. No browser console errors in either run.

@@ -13,7 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from mcp import Client
 
 from incidentlens.agents.actions import DryRunExecutor
-from incidentlens.api.app import Services, create_app
+from incidentlens.api.app import Services, create_app, latest_results, load_manifests
 from incidentlens.evidence.store import MemoryEvidenceStore
 from incidentlens.mcp_server.server import build_server
 from incidentlens.retrieval.chunking import chunk_corpus
@@ -37,6 +37,7 @@ async def api(
             holder["svc"] = Services(
                 llm=llm(tmp_path, RoleTransport()), mcp=mcp, store=MemoryEvidenceStore(),
                 checkpointer=InMemorySaver(), executor=DryRunExecutor(), incidents=[IID],
+                manifests=load_manifests(data_dir), results_dir=tmp_path / "results",
             )  # fmt: skip
             yield holder["svc"]
 
@@ -65,7 +66,11 @@ def sse_events(body: str) -> list[dict[str, Any]]:
 async def test_full_journey(api: tuple[httpx.AsyncClient, Services]) -> None:
     c, svc = api
     assert (await c.get("/health")).json() == {"ok": True}
-    assert (await c.get("/incidents")).json() == [{"incident_id": IID}]
+    assert (await c.get("/config")).json() == {"llm_mode": "cache-only", "invite_required": False}
+    [inc] = (await c.get("/incidents")).json()
+    assert inc["incident_id"] == IID and "fault_ts" in inc and "services" in inc
+    assert set(inc) <= {"incident_id", "split", "system", "time_start", "time_end", "fault_ts",
+                        "services"}  # fmt: skip
 
     r = await c.post("/investigations", json={"incident_id": IID})
     assert r.status_code == 202
@@ -77,6 +82,12 @@ async def test_full_journey(api: tuple[httpx.AsyncClient, Services]) -> None:
     assert paused["report"]["hypotheses"][0]["component"] == "paymentservice"
     assert {e["tool"] for e in paused["evidence"]} >= {"get_incident_context", "analyze_traces"}
     assert svc.executor.calls == []  # type: ignore[attr-defined]  # nothing ran yet
+    progress = paused["progress"]
+    assert progress["plan"]["tasks"] and progress["findings"]
+    assert {f["specialist"] for f in progress["findings"]} <= {"metrics", "logs", "traces"}
+    listed = (await c.get("/investigations")).json()
+    assert [r["run_id"] for r in listed] == [run_id]
+    assert listed[0]["status"] == "awaiting_approval"
 
     ev = await c.get(f"/investigations/{run_id}/evidence/M1")
     assert ev.status_code == 200 and ev.json()["tool"] == "scan_metric_anomalies"
@@ -141,3 +152,19 @@ async def test_invite_code_guards_spending_endpoints(
     )
     assert r.status_code == 202
     assert (await c.get("/incidents")).status_code == 200  # reading stays open
+
+
+def test_latest_results_hides_answer_rows(tmp_path: Path) -> None:
+    def write(name: str, config: str, partial: bool = False, ac1: float = 0.5) -> None:
+        meta = {"config": config, "split": "dev", "partial": partial, "git_sha": "abc"}
+        rows = [{"incident_id": IID, "true_service": "cartservice", "true_fault": "cpu"}]
+        record = {"meta": meta, "summary": {"ac@1": ac1}, "rows": rows}
+        (tmp_path / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    write("C1_dev_20260101T000000", "C1", ac1=0.1)
+    write("C1_dev_20260102T000000", "C1", ac1=0.9)
+    write("C1_dev_20260103T000000", "C1", partial=True, ac1=0.0)  # incomplete: ignored
+    write("C0_dev_20260101T000000", "C0")
+    out = latest_results(tmp_path)
+    assert [(r["meta"]["config"], r["summary"]["ac@1"]) for r in out] == [("C0", 0.5), ("C1", 0.9)]
+    assert "true_service" not in json.dumps(out) and "rows" not in out[0]

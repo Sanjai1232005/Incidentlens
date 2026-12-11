@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     # HTTP API. "cache-only" (default) never spends: only cached model replies are replayed.
     api_llm_mode: str = "cache-only"  # or "live"
     api_invite_code: str = ""  # if set, starting runs and deciding need X-Invite-Code
+    # Comma-separated browser origins allowed to call the API (the deployed UI's URL).
+    # Empty: no CORS headers; the local dev UI goes through Vite's proxy instead.
+    api_cors_origins: str = ""
 
 
 @lru_cache

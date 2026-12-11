@@ -1,9 +1,13 @@
 """FastAPI service: start investigations, stream them live, and record human decisions.
 
     GET  /health
-    GET  /incidents
+    GET  /config                               LLM mode and whether an invite code is needed
+    GET  /incidents                            IDs with public manifest fields (never answers)
+    GET  /results                              latest eval summary per config and split
+    GET  /investigations                       recent multi-agent runs, newest first
     POST /investigations                       {"incident_id": "inc-..."}   -> 202
-    GET  /investigations/{run_id}              status, report, verdict, pending approval, audit log
+    GET  /investigations/{run_id}              status, report, verdict, progress, pending
+                                               approval, audit log
     GET  /investigations/{run_id}/stream       Server-Sent Events (history, then live)
     GET  /investigations/{run_id}/evidence/{id}   one stored tool result (clickable citations)
     POST /investigations/{run_id}/decision     {"decision": "approve"|"reject", ...} -> 202
@@ -25,22 +29,27 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from mcp import Client
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from incidentlens.agents.actions import ActionExecutor, Decision, DryRunExecutor
-from incidentlens.agents.multi_agent import MultiAgent, NotAwaitingApprovalError
+from incidentlens.agents.multi_agent import AGENT, MultiAgent, NotAwaitingApprovalError
 from incidentlens.api.events import EventBus
 from incidentlens.config import get_settings
-from incidentlens.data.paths import PROCESSED_DIR
+from incidentlens.data.paths import PROCESSED_DIR, ROOT
 from incidentlens.evidence.store import EvidenceStore
 from incidentlens.llm.client import LLMClient
 
 IID_PATTERN = r"^inc-[0-9a-f]{8}$"
+RESULTS_DIR = ROOT / "eval" / "results"
+# Manifest fields safe to show: the manifest holds no answers, and only these are passed on.
+PUBLIC_MANIFEST_FIELDS = ("split", "system", "time_start", "time_end", "fault_ts", "services")
 
 
 @dataclass
@@ -52,6 +61,9 @@ class Services:
     executor: ActionExecutor
     incidents: list[str]
     invite_code: str = ""
+    manifests: dict[str, dict[str, Any]] = field(default_factory=dict)
+    llm_mode: str = "cache-only"
+    results_dir: Path = RESULTS_DIR
     bus: EventBus = field(default_factory=EventBus)
     tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
@@ -84,16 +96,43 @@ async def default_services() -> AsyncIterator[Services]:
         llm.transport = CacheOnlyTransport()
         llm._credit_check = None
     store = PostgresEvidenceStore(s.database_url)
-    incidents = sorted(
-        p.name for p in PROCESSED_DIR.iterdir() if (p / "manifest.json").is_file()
-    ) if PROCESSED_DIR.is_dir() else []  # fmt: skip
+    manifests = load_manifests(PROCESSED_DIR)
     async with (
         AsyncPostgresSaver.from_conn_string(s.database_url) as cp,
         Client(build_server()) as mcp,
     ):
         await cp.setup()
-        yield Services(llm, mcp, store, cp, DryRunExecutor(), incidents, s.api_invite_code)
+        yield Services(
+            llm, mcp, store, cp, DryRunExecutor(), sorted(manifests), s.api_invite_code,
+            manifests=manifests, llm_mode="live" if s.api_llm_mode == "live" else "cache-only",
+        )  # fmt: skip
         store.close()
+
+
+def load_manifests(root: Path) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    if root.is_dir():
+        for m in sorted(root.glob("inc-*/manifest.json")):
+            data = json.loads(m.read_text(encoding="utf-8"))
+            out[m.parent.name] = {k: data[k] for k in PUBLIC_MANIFEST_FIELDS if k in data}
+    return out
+
+
+def latest_results(results_dir: Path) -> list[dict[str, Any]]:
+    """The newest complete eval per (config, split): meta and summary only. Per-incident
+    rows are left out because they contain the ground-truth answers."""
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    for f in sorted(results_dir.glob("C*_*_*.json")):  # names sort by time
+        record = json.loads(f.read_text(encoding="utf-8"))
+        meta = record.get("meta", {})
+        if meta.get("partial") or "summary" not in record:
+            continue
+        latest[(meta["config"], meta["split"])] = {
+            "file": f.stem, "summary": record["summary"],
+            "meta": {k: meta.get(k) for k in ("config", "description", "split", "git_sha",
+                     "git_dirty", "model", "prompt_hash", "dataset_hash", "mode", "finished")},
+        }  # fmt: skip
+    return [latest[k] for k in sorted(latest)]
 
 
 def create_app(services: ServicesFactory = default_services) -> FastAPI:
@@ -108,6 +147,12 @@ def create_app(services: ServicesFactory = default_services) -> FastAPI:
                 t.cancel()
 
     app = FastAPI(title="IncidentLens", version="0.1.0", lifespan=lifespan)
+    origins = [o.strip() for o in get_settings().api_cors_origins.split(",") if o.strip()]
+    if origins:
+        app.add_middleware(
+            CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type", "X-Invite-Code"],
+        )  # fmt: skip
 
     def svc() -> Services:
         return holder["svc"]
@@ -135,9 +180,23 @@ def create_app(services: ServicesFactory = default_services) -> FastAPI:
     def health() -> dict[str, Any]:
         return {"ok": True}
 
+    @app.get("/config")
+    def config(s: Svc) -> dict[str, Any]:
+        return {"llm_mode": s.llm_mode, "invite_required": bool(s.invite_code)}
+
     @app.get("/incidents")
-    def incidents(s: Svc) -> list[dict[str, str]]:
-        return [{"incident_id": i} for i in s.incidents]
+    def incidents(s: Svc) -> list[dict[str, Any]]:
+        return [{"incident_id": i, **s.manifests.get(i, {})} for i in s.incidents]
+
+    @app.get("/results")
+    def results(s: Svc) -> list[dict[str, Any]]:
+        return latest_results(s.results_dir)
+
+    @app.get("/investigations")
+    def investigations(
+        s: Svc, limit: Annotated[int, Query(ge=1, le=200)] = 50
+    ) -> list[dict[str, Any]]:
+        return s.store.list_runs(AGENT, limit)
 
     @app.post("/investigations", status_code=202, dependencies=[Depends(require_invite)])
     async def start(req: StartRequest, s: Svc) -> dict[str, str]:  # needs the event loop
@@ -152,11 +211,13 @@ def create_app(services: ServicesFactory = default_services) -> FastAPI:
         run = s.store.get_run(run_id)
         if run is None:
             raise HTTPException(404, "unknown investigation")
+        agent = s.agent(run_id)
         pending = None
         if run["status"] == "awaiting_approval":
-            pending = await s.agent(run_id).pending_approval(run_id)
+            pending = await agent.pending_approval(run_id)
         return {
             **run,
+            "progress": await agent.progress(run_id),
             "pending_approval": pending,
             "approvals": s.store.get_approvals(run_id),
             "evidence": [

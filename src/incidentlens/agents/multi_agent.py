@@ -327,7 +327,8 @@ def build_graph(
             run_id, "requested", "system",
             {"proposals": [{"kind": p["kind"], "title": p["title"]} for p in proposals]},
         )  # fmt: skip
-        ctx.store.set_status(run_id, "awaiting_approval")
+        # No status change here: run() sets "awaiting_approval" once the graph has really
+        # paused, so a client never sees that status before the approval request exists.
         return {"proposals": proposals}
 
     def approval_gate(state: State) -> State:
@@ -525,6 +526,15 @@ class MultiAgent:
             for intr in getattr(task, "interrupts", ()):
                 return dict(intr.value)
         return None
+
+    async def progress(self, run_id: str) -> dict[str, Any]:
+        """Plan, investigator findings and critique so far, read from the checkpoint (works
+        after a restart). Empty if the run has no checkpoint."""
+        ctx = self._context("", RunBudget(run_id, self.max_tokens))
+        snapshot = await self._graph(ctx).aget_state({"configurable": {"thread_id": run_id}})
+        v = snapshot.values or {}
+        keys = ("plan", "findings", "notes", "critique", "replans", "actions", "outcome")
+        return {k: v.get(k) for k in keys}
 
     async def resume(self, run_id: str, decision: Decision) -> AgentResult:
         """Continue a paused run with a human decision. Works in a fresh process: the graph

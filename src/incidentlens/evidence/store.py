@@ -120,6 +120,7 @@ class EvidenceStore(Protocol):
     def get_run(self, run_id: str) -> dict[str, Any] | None: ...
     def log_approval(self, run_id: str, event: str, actor: str, detail: dict[str, Any]) -> None: ...
     def get_approvals(self, run_id: str) -> list[dict[str, Any]]: ...
+    def list_runs(self, agent: str, limit: int = 50) -> list[dict[str, Any]]: ...
 
 
 class MemoryEvidenceStore:
@@ -171,6 +172,17 @@ class MemoryEvidenceStore:
 
     def get_approvals(self, run_id: str) -> list[dict[str, Any]]:
         return list(self.approvals.get(run_id, []))
+
+    def list_runs(self, agent: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Newest first (insertion order stands in for start time here)."""
+        out = []
+        for run_id, run in reversed(self.runs.items()):
+            info: RunInfo = run["info"]
+            if info.agent == agent:
+                out.append({"run_id": run_id, "incident_id": info.incident_id,
+                            "status": run["status"], "cost_usd": run.get("cost_usd", 0.0),
+                            "started_at": None})  # fmt: skip
+        return out[:limit]
 
 
 class PostgresEvidenceStore:
@@ -291,3 +303,19 @@ class PostgresEvidenceStore:
             .fetchall()
         )
         return [{"event": e, "actor": a, "detail": d, "at": t.isoformat()} for e, a, d, t in rows]
+
+    def list_runs(self, agent: str, limit: int = 50) -> list[dict[str, Any]]:
+        rows = (
+            self._c()
+            .execute(
+                """SELECT run_id, incident_id, status, cost_usd, started_at FROM investigations
+               WHERE agent = %s ORDER BY started_at DESC, run_id LIMIT %s""",
+                (agent, limit),
+            )
+            .fetchall()
+        )
+        return [
+            {"run_id": r, "incident_id": i, "status": st, "cost_usd": float(c),
+             "started_at": t.isoformat()}
+            for r, i, st, c, t in rows
+        ]  # fmt: skip

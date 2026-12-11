@@ -1,0 +1,37 @@
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { createBrowserRouter, Link, RouterProvider } from 'react-router'
+
+import Layout from './components/Layout'
+import './index.css'
+import Incidents from './pages/Incidents'
+import Investigation from './pages/Investigation'
+import Investigations from './pages/Investigations'
+import Results from './pages/Results'
+
+function NotFound() {
+  return (
+    <p className="text-sm text-slate-600">
+      Page not found. <Link to="/" className="text-indigo-700 hover:underline">Back to incidents</Link>
+    </p>
+  )
+}
+
+const router = createBrowserRouter([
+  {
+    element: <Layout />,
+    children: [
+      { path: '/', element: <Incidents /> },
+      { path: '/investigations', element: <Investigations /> },
+      { path: '/investigations/:runId', element: <Investigation /> },
+      { path: '/results', element: <Results /> },
+      { path: '*', element: <NotFound /> },
+    ],
+  },
+])
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <RouterProvider router={router} />
+  </StrictMode>,
+)
