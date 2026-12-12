@@ -5,6 +5,7 @@ import { GroupedBars, Legend, MeasureBars, type Series } from '../components/Cha
 import { Card, ErrorBox, Skeleton } from '../components/ui'
 import { fmtCost, fmtTime } from '../format'
 import { useLoad } from '../hooks'
+import { STATIC_SITE, staticJson } from '../staticFile'
 import { SERIES_COLORS } from '../styles'
 
 const ACCURACY = [
@@ -23,6 +24,10 @@ const COLUMNS: { key: string; label: string; title: string; fmt?: (v: number) =>
   { key: 'cost_per_run', label: '$/run', title: 'Mean LLM cost per incident', fmt: fmtCost },
   { key: 'latency_p50_s', label: 'p50 s', title: 'Median latency per incident (seconds)', fmt: (v) => v.toFixed(1) },
 ]
+
+const loadResults = STATIC_SITE
+  ? () => staticJson<EvalResult[]>('results.json', 'Results not found')
+  : api.results
 
 const num = (r: EvalResult | undefined, key: string): number | null => {
   const v = r?.summary[key]
@@ -106,7 +111,7 @@ function SplitResults({ split, rows }: { split: string; rows: EvalResult[] }) {
 }
 
 export default function Results() {
-  const results = useLoad(api.results)
+  const results = useLoad(loadResults)
   const splits = [...new Set((results.data ?? []).map((r) => r.meta.split))]
   return (
     <div className="space-y-6">

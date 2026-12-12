@@ -2,6 +2,7 @@
 // here with no backend. The functions below are pure, so they are unit-tested.
 
 import type { EvidenceItem, Proposal, RunStatus, RunSummary } from './api'
+import { staticJson } from './staticFile'
 import { initialTimeline, reduce, type StreamEvent, type TimelineState } from './timeline'
 
 export interface Frame {
@@ -66,12 +67,7 @@ export function delayBefore(rec: Recording, count: number, speed: number): numbe
   return Math.min(1500, Math.max(450, gap)) / speed
 }
 
-async function load<T>(file: string): Promise<T> {
-  const r = await fetch(`${import.meta.env.BASE_URL}recordings/${file}`)
-  // A static host may answer unknown paths with index.html, so check the type too.
-  if (!r.ok || !r.headers.get('content-type')?.includes('json')) throw new Error('Recording not found')
-  return (await r.json()) as T
-}
+const load = <T>(file: string) => staticJson<T>(`recordings/${file}`, 'Recording not found')
 
 export const recordings = {
   list: () => load<RecordingSummary[]>('index.json'),

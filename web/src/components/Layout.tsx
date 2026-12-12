@@ -2,16 +2,20 @@ import { BarChart3, Film, KeyRound, ListChecks, Radar, ShieldCheck, Siren } from
 import { useState } from 'react'
 import { NavLink, Outlet } from 'react-router'
 
-import { api, getInvite, setInvite } from '../api'
+import { api, type ApiConfig, getInvite, setInvite } from '../api'
 import { ConfigContext } from '../config'
 import { useLoad } from '../hooks'
+import { STATIC_SITE } from '../staticFile'
 
-const NAV = [
+const ALL_NAV = [
   { to: '/', label: 'Incidents', icon: Siren, end: true },
   { to: '/investigations', label: 'Investigations', icon: ListChecks, end: false },
   { to: '/recordings', label: 'Recordings', icon: Film, end: false },
   { to: '/results', label: 'Results', icon: BarChart3, end: false },
 ]
+
+const NAV = STATIC_SITE ? ALL_NAV.filter((n) => n.to === '/recordings' || n.to === '/results') : ALL_NAV
+const loadConfig = (): Promise<ApiConfig | undefined> => (STATIC_SITE ? Promise.resolve(undefined) : api.config())
 
 function InviteField() {
   const [value, setValue] = useState(getInvite())
@@ -58,7 +62,7 @@ function ModeCard({ mode, error }: { mode?: string; error: unknown }) {
 }
 
 export default function Layout() {
-  const cfg = useLoad(api.config)
+  const cfg = useLoad(loadConfig)
   return (
     <ConfigContext.Provider value={cfg.data}>
       <div className="flex min-h-screen">
@@ -93,6 +97,12 @@ export default function Layout() {
           </nav>
           <div className="mt-auto space-y-3">
             {cfg.data?.invite_required && <InviteField />}
+            {STATIC_SITE && (
+              <div className="rounded-lg bg-indigo-500/10 p-3 ring-1 ring-indigo-400/20">
+                <p className="text-xs font-semibold text-indigo-200">Recorded demo</p>
+                <p className="mt-1 text-[11px] leading-snug text-slate-400">Real runs, replayed from files. No server or model is running.</p>
+              </div>
+            )}
             <ModeCard mode={cfg.data?.llm_mode} error={cfg.error} />
             <p className="flex items-center gap-1.5 px-1 text-[11px] text-slate-500">
               <ShieldCheck className="size-3.5" /> Actions run only after approval

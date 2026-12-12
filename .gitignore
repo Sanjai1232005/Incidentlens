@@ -42,3 +42,10 @@ knowledge/_facts/
 # Personal files (never commit)
 /Sanjai_resume*
 /resume_build/
+
+# Terraform (state can hold account details; the lock file IS committed)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan

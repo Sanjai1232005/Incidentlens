@@ -1,0 +1,43 @@
+# Publishes the static site (recordings + results). Needs three repository variables, from
+# `terraform output` in infra/site: AWS_DEPLOY_ROLE, SITE_BUCKET, SITE_DISTRIBUTION.
+# Without them the job is skipped. Login is GitHub OIDC: no AWS keys are stored.
+name: deploy-site
+
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", ".github/workflows/deploy-site.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency: deploy-site
+
+jobs:
+  deploy:
+    if: vars.AWS_DEPLOY_ROLE != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci && npm test && npm run build
+        working-directory: web
+        env:
+          VITE_STATIC: "1"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE }}
+          aws-region: eu-north-1
+      - env:
+          TARGET: s3://${{ vars.SITE_BUCKET }}
+          DISTRIBUTION: ${{ vars.SITE_DISTRIBUTION }}
+        run: |
+          aws s3 sync web/dist/assets "$TARGET/assets" --cache-control "public,max-age=31536000,immutable" --only-show-errors
+          aws s3 sync web/dist "$TARGET" --exclude "assets/*" --delete --cache-control "no-cache" --only-show-errors
+          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths "/*"
