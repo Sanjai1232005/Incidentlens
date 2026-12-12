@@ -1,7 +1,8 @@
 """FastAPI service: start investigations, stream them live, and record human decisions.
 
     GET  /health
-    GET  /config                               LLM mode and whether an invite code is needed
+    GET  /config                               LLM mode, whether an invite code is needed, and
+                                               what approving each action really does
     GET  /incidents                            IDs with public manifest fields (never answers)
     GET  /results                              latest eval summary per config and split
     GET  /investigations                       recent multi-agent runs, newest first
@@ -10,6 +11,7 @@
                                                approval, audit log
     GET  /investigations/{run_id}/stream       Server-Sent Events (history, then live)
     GET  /investigations/{run_id}/evidence/{id}   one stored tool result (clickable citations)
+    GET  /investigations/{run_id}/postmortem   the approved postmortem draft (plain text)
     POST /investigations/{run_id}/decision     {"decision": "approve"|"reject", ...} -> 202
 
 Investigations use the multi-agent workflow with the approval step: the graph pauses
@@ -34,11 +36,13 @@ from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from mcp import Client
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
-from incidentlens.agents.actions import ActionExecutor, Decision, DryRunExecutor
+from incidentlens.agents.actions import ActionExecutor, Decision
+from incidentlens.agents.executors import PostmortemExecutor, build_executor, describe_actions
 from incidentlens.agents.multi_agent import AGENT, MultiAgent, NotAwaitingApprovalError
 from incidentlens.api.events import EventBus
 from incidentlens.config import get_settings
@@ -64,6 +68,7 @@ class Services:
     manifests: dict[str, dict[str, Any]] = field(default_factory=dict)
     llm_mode: str = "cache-only"
     results_dir: Path = RESULTS_DIR
+    postmortems: PostmortemExecutor = field(default_factory=PostmortemExecutor)
     bus: EventBus = field(default_factory=EventBus)
     tasks: set[asyncio.Task[Any]] = field(default_factory=set)
 
@@ -97,14 +102,16 @@ async def default_services() -> AsyncIterator[Services]:
         llm._credit_check = None
     store = PostgresEvidenceStore(s.database_url)
     manifests = load_manifests(PROCESSED_DIR)
+    postmortems = PostmortemExecutor()
     async with (
         AsyncPostgresSaver.from_conn_string(s.database_url) as cp,
         Client(build_server()) as mcp,
     ):
         await cp.setup()
         yield Services(
-            llm, mcp, store, cp, DryRunExecutor(), sorted(manifests), s.api_invite_code,
-            manifests=manifests, llm_mode="live" if s.api_llm_mode == "live" else "cache-only",
+            llm, mcp, store, cp, build_executor(s, postmortems), sorted(manifests),
+            s.api_invite_code, manifests=manifests, postmortems=postmortems,
+            llm_mode="live" if s.api_llm_mode == "live" else "cache-only",
         )  # fmt: skip
         store.close()
 
@@ -182,7 +189,8 @@ def create_app(services: ServicesFactory = default_services) -> FastAPI:
 
     @app.get("/config")
     def config(s: Svc) -> dict[str, Any]:
-        return {"llm_mode": s.llm_mode, "invite_required": bool(s.invite_code)}
+        return {"llm_mode": s.llm_mode, "invite_required": bool(s.invite_code),
+                "actions": describe_actions(s.executor)}  # fmt: skip
 
     @app.get("/incidents")
     def incidents(s: Svc) -> list[dict[str, Any]]:
@@ -233,6 +241,14 @@ def create_app(services: ServicesFactory = default_services) -> FastAPI:
                 return {"id": e.evidence_id, "tool": e.tool, "args": e.args, "data": e.data,
                         "untrusted": True}  # fmt: skip
         raise HTTPException(404, "unknown evidence")
+
+    @app.get("/investigations/{run_id}/postmortem", response_class=PlainTextResponse)
+    def postmortem(run_id: str, s: Svc) -> PlainTextResponse:
+        text = s.postmortems.read(run_id)
+        if text is None:
+            raise HTTPException(404, "no postmortem was saved for this investigation")
+        # Plain text, never HTML: the content derives from untrusted telemetry.
+        return PlainTextResponse(text, headers={"X-Content-Type-Options": "nosniff"})
 
     @app.get("/investigations/{run_id}/stream")
     async def stream(run_id: str, s: Svc) -> EventSourceResponse:

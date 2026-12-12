@@ -10,8 +10,8 @@ Safety rules, enforced here and not by any prompt:
 - Nothing runs without an explicit approval for that proposal.
 - Every request, decision and execution is written to the approvals audit log.
 
-Today's executor is a dry run: it records what it would do. Day 18 adds the real GitHub
-issue and postmortem file actions behind the same interface.
+The real executors (GitHub issue, postmortem file) are in agents/executors.py. DryRunExecutor
+only records what it would do.
 """
 
 from typing import Any, Literal, Protocol
@@ -49,8 +49,8 @@ class ActionExecutor(Protocol):
 
 
 class DryRunExecutor:
-    """Records what would be done. Used until the real actions exist (Day 18), and in
-    tests and demos."""
+    """Records what would be done. Used in tests and recordings, and for GitHub
+    issues when no token is configured."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, ActionProposal]] = []

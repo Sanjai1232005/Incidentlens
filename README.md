@@ -55,3 +55,7 @@ cd web && npm ci && npm run dev                  # UI on http://localhost:5173
 ```
 
 Pick a dev incident and select **Investigate**. The timeline streams each agent step and tool call. Hypothesis cards link every citation to the stored tool result. The run then pauses until you approve or reject the proposed actions. In replay mode (`API_LLM_MODE=cache-only`, the default) the server answers only from cached model replies, so dev incidents replay for $0 and anything uncached stops with a cache-miss error. See [`web/README.md`](web/README.md).
+
+Approving the postmortem saves a Markdown draft in `var/postmortems/`. Approving the GitHub issue is a dry run unless `GITHUB_TOKEN` and `GITHUB_DEMO_REPO` are set in `.env`.
+
+The **Recordings** page replays all 15 dev investigations from static files, with no API, database or model. Regenerate them with `uv run python -m incidentlens.recordings` (cached replies only, $0).

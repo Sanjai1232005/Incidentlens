@@ -110,13 +110,13 @@ function Alternative({ h, rank, known, claim, issues, onSelect, selected }: {
   const pct = Math.round(h.confidence * 100)
   return (
     <details className="group rounded-xl bg-slate-900/50 ring-1 ring-white/[0.06] open:bg-slate-900/80">
-      <summary className="flex cursor-pointer list-none items-center gap-3 px-4 py-3">
-        <span className="grid size-6 place-items-center rounded-full bg-slate-800 text-[11px] font-semibold text-slate-300">{rank}</span>
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+        <span className="grid size-6 shrink-0 place-items-center rounded-full bg-slate-800 text-[11px] font-semibold text-slate-300">{rank}</span>
         <span className="font-mono text-sm font-semibold text-slate-100">{h.component}</span>
         <Badge tone="info">{h.fault_type}</Badge>
         <SupportBadge claim={claim} />
         <span className="ml-auto flex items-center gap-2">
-          <span className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-800">
+          <span className="h-1.5 w-14 overflow-hidden rounded-full bg-slate-800">
             <span className="block h-full rounded-full bg-gradient-to-r from-indigo-400 to-cyan-400" style={{ width: `${pct}%` }} />
           </span>
           <span className="tabular w-8 text-right font-mono text-xs text-slate-400">{pct}%</span>

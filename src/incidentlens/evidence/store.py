@@ -171,6 +171,7 @@ class MemoryEvidenceStore:
         return {
             "run_id": run_id, "incident_id": info.incident_id, "agent": info.agent,
             "status": run["status"], "stop_reason": run.get("stop_reason"),
+            **{k: run[k] for k in ("tool_calls", "llm_calls", "tokens", "cost_usd") if k in run},
             "report": report[0] if report else None, "verdict": report[1] if report else None,
         }  # fmt: skip
 

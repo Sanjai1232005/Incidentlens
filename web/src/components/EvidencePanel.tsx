@@ -1,7 +1,7 @@
 import { Check, Copy, ShieldAlert } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 
-import { api, type EvidenceItem, type EvidenceRef } from '../api'
+import { type EvidenceItem, type EvidenceRef } from '../api'
 import { tokenize, type TokenKind } from '../jsonTokens'
 import { describeArgs } from '../timeline'
 import { ErrorBox, EvidenceChip, Spinner, ToolIcon } from './ui'
@@ -33,8 +33,8 @@ function pretty(data: unknown): string {
 
 /** Stored tool results. The output is telemetry-derived, so it is untrusted: it is shown as
  * plain text (React escapes it) and nothing in it is ever acted on. */
-export default function EvidencePanel({ runId, refs, selected, onSelect }: {
-  runId: string
+export default function EvidencePanel({ load, refs, selected, onSelect }: {
+  load: (id: string) => Promise<EvidenceItem>
   refs: EvidenceRef[]
   selected: string | null
   onSelect: (id: string) => void
@@ -47,14 +47,13 @@ export default function EvidencePanel({ runId, refs, selected, onSelect }: {
     if (!selected || cache[selected]) return
     let live = true
     setError(null)
-    api
-      .evidence(runId, selected)
+    load(selected)
       .then((item) => live && setCache((c) => ({ ...c, [selected]: item })))
       .catch((e: unknown) => live && setError(e))
     return () => {
       live = false
     }
-  }, [runId, selected, cache])
+  }, [load, selected, cache])
 
   const item = selected ? cache[selected] : undefined
   const text = useMemo(() => (item ? pretty(item.data) : ''), [item])

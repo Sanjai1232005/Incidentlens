@@ -1,4 +1,4 @@
-import { BarChart3, KeyRound, ListChecks, Radar, ShieldCheck, Siren } from 'lucide-react'
+import { BarChart3, Film, KeyRound, ListChecks, Radar, ShieldCheck, Siren } from 'lucide-react'
 import { useState } from 'react'
 import { NavLink, Outlet } from 'react-router'
 
@@ -9,6 +9,7 @@ import { useLoad } from '../hooks'
 const NAV = [
   { to: '/', label: 'Incidents', icon: Siren, end: true },
   { to: '/investigations', label: 'Investigations', icon: ListChecks, end: false },
+  { to: '/recordings', label: 'Recordings', icon: Film, end: false },
   { to: '/results', label: 'Results', icon: BarChart3, end: false },
 ]
 
@@ -37,7 +38,7 @@ function ModeCard({ mode, error }: { mode?: string; error: unknown }) {
     return (
       <div className="rounded-lg bg-rose-500/10 p-3 ring-1 ring-rose-500/25">
         <p className="text-xs font-semibold text-rose-200">API unreachable</p>
-        <p className="mt-0.5 text-[11px] text-rose-300/80">Start it on port 8000.</p>
+        <p className="mt-0.5 text-[11px] text-rose-300/80">Recordings still work without it.</p>
       </div>
     )
   }

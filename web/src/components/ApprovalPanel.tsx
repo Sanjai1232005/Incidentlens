@@ -2,6 +2,7 @@ import { CheckCheck, CircleDot, FileText, PencilLine, ShieldCheck, X } from 'luc
 import { useState } from 'react'
 
 import { api, type Proposal } from '../api'
+import { useApiConfig } from '../config'
 import { Button, ErrorBox, inputClass } from './ui'
 
 const ACTOR_KEY = 'incidentlens.actor'
@@ -22,6 +23,7 @@ export default function ApprovalPanel({ runId, proposals, onDecided }: {
   const [open, setOpen] = useState<number | null>(null)
   const [actor, setActor] = useState(localStorage.getItem(ACTOR_KEY) ?? '')
   const [comment, setComment] = useState('')
+  const effects = useApiConfig()?.actions
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>(null)
 
@@ -108,6 +110,11 @@ export default function ApprovalPanel({ runId, proposals, onDecided }: {
                 className="mt-2 w-full rounded-md bg-transparent px-1 py-0.5 text-sm font-medium text-slate-100 ring-1 ring-transparent hover:ring-white/10 focus:outline-none focus:ring-indigo-500/60"
               />
               {p.rationale && <p className="mt-1 px-1 text-xs text-slate-500">{p.rationale}</p>}
+              {effects?.[p.kind] && (
+                <p className="mt-1 px-1 text-xs text-amber-200/80">
+                  {effects[p.kind] === 'dry run' ? 'Dry run: recorded in the audit log, nothing is created.' : `${effects[p.kind]}.`}
+                </p>
+              )}
               {open === i && (
                 <textarea
                   value={p.body}

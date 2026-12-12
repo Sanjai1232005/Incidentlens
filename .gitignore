@@ -20,6 +20,9 @@ data/processed/
 data/answers/
 *.parquet
 
+# Files written by approved actions (postmortem drafts)
+var/
+
 # LLM response cache
 .cache/
 

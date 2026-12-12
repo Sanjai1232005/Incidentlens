@@ -13,6 +13,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from mcp import Client
 
 from incidentlens.agents.actions import DryRunExecutor
+from incidentlens.agents.executors import ActionRouter, PostmortemExecutor
 from incidentlens.api.app import Services, create_app, latest_results, load_manifests
 from incidentlens.evidence.store import MemoryEvidenceStore
 from incidentlens.mcp_server.server import build_server
@@ -38,6 +39,7 @@ async def api(
                 llm=llm(tmp_path, RoleTransport()), mcp=mcp, store=MemoryEvidenceStore(),
                 checkpointer=InMemorySaver(), executor=DryRunExecutor(), incidents=[IID],
                 manifests=load_manifests(data_dir), results_dir=tmp_path / "results",
+                postmortems=PostmortemExecutor(tmp_path / "postmortems"),
             )  # fmt: skip
             yield holder["svc"]
 
@@ -66,7 +68,10 @@ def sse_events(body: str) -> list[dict[str, Any]]:
 async def test_full_journey(api: tuple[httpx.AsyncClient, Services]) -> None:
     c, svc = api
     assert (await c.get("/health")).json() == {"ok": True}
-    assert (await c.get("/config")).json() == {"llm_mode": "cache-only", "invite_required": False}
+    assert (await c.get("/config")).json() == {
+        "llm_mode": "cache-only", "invite_required": False,
+        "actions": {"github_issue": "dry run", "postmortem_draft": "dry run"},
+    }  # fmt: skip
     [inc] = (await c.get("/incidents")).json()
     assert inc["incident_id"] == IID and "fault_ts" in inc and "services" in inc
     assert set(inc) <= {"incident_id", "split", "system", "time_start", "time_end", "fault_ts",
@@ -125,6 +130,24 @@ async def test_reject_runs_nothing(api: tuple[httpx.AsyncClient, Services]) -> N
     done = await wait_status(c, run_id, "rejected")
     assert svc.executor.calls == []  # type: ignore[attr-defined]
     assert [a["event"] for a in done["approvals"]] == ["requested", "rejected"]
+
+
+@pytest.mark.anyio
+async def test_approved_postmortem_can_be_read_back(
+    api: tuple[httpx.AsyncClient, Services],
+) -> None:
+    c, svc = api
+    svc.executor = ActionRouter({"postmortem_draft": svc.postmortems})
+    run_id = (await c.post("/investigations", json={"incident_id": IID})).json()["run_id"]
+    await wait_status(c, run_id, "awaiting_approval")
+    url = f"/investigations/{run_id}/postmortem"
+    assert (await c.get(url)).status_code == 404  # nothing is written before approval
+    await c.post(f"/investigations/{run_id}/decision", json={"decision": "approve"})
+    done = await wait_status(c, run_id, "completed")
+    assert [a["status"] for a in done["progress"]["actions"]] == ["dry_run", "executed"]
+    r = await c.get(url)
+    assert r.status_code == 200 and r.text.startswith("# Postmortem draft")
+    assert r.headers["content-type"].startswith("text/plain")
 
 
 @pytest.mark.anyio

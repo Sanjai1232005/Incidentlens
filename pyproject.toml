@@ -21,6 +21,7 @@ dependencies = [
     "langgraph>=1.2.25",
     "langgraph-checkpoint-postgres>=3.2.1",
     "fastapi>=0.165.2",
+    "httpx>=0.28",
 ]
 
 [dependency-groups]

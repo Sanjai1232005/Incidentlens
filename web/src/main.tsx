@@ -7,6 +7,8 @@ import './index.css'
 import Incidents from './pages/Incidents'
 import Investigation from './pages/Investigation'
 import Investigations from './pages/Investigations'
+import RecordingPage from './pages/RecordingPage'
+import Recordings from './pages/Recordings'
 import Results from './pages/Results'
 
 function NotFound() {
@@ -24,6 +26,8 @@ const router = createBrowserRouter([
       { path: '/', element: <Incidents /> },
       { path: '/investigations', element: <Investigations /> },
       { path: '/investigations/:runId', element: <Investigation /> },
+      { path: '/recordings', element: <Recordings /> },
+      { path: '/recordings/:id', element: <RecordingPage /> },
       { path: '/results', element: <Results /> },
       { path: '*', element: <NotFound /> },
     ],

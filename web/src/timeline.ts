@@ -91,7 +91,7 @@ function toEntry(e: StreamEvent, key: string): Entry | null {
       return {
         key,
         kind: 'action',
-        title: `Action ${String(e.status)}: ${String(e.title ?? e.kind)}`,
+        title: `Action ${String(e.status).replace('_', ' ')}: ${String(e.title ?? e.kind)}`,
         tone: e.status === 'failed' || e.status === 'refused' ? 'bad' : 'good',
       }
     case 'finished': {

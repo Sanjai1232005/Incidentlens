@@ -385,3 +385,18 @@ The first UI was correct but plain. The redesign keeps the same data flow and AP
   - Cost and latency get separate charts, because they have different units (never a dual axis).
   - Colours follow the configuration in a fixed order (C0 blue, C1 orange, C2 aqua; dataviz reference palette, dark steps). The palette was validated against the card surface with all pairs checked, and it passed.
   - The charts have a legend, hover tooltips and the full table below them.
+
+## 2026-12-12: Real actions and recordings (Day 18)
+
+**Actions** (`agents/executors.py`) sit behind the existing approval step; the graph didn't change.
+- **GitHub issue.** It goes to the one repository in `GITHUB_DEMO_REPO`; nothing in a proposal can choose another. Without both the token and the repo it stays a dry run. The approval form says what approving will really do, from `GET /config`.
+- **At most once per run.** The issue body ends with a hidden marker naming the run, and the executor looks for it before creating. It lists recent issues instead of using search, because GitHub's search index lags. A POST is never retried, since a timed-out one may have succeeded. Limit: only the latest 100 issues are checked.
+- **Untrusted text.** Proposals derive from telemetry, so @mentions are defused before posting; otherwise a log line could notify strangers.
+- **Postmortem.** One Markdown file per run in `var/postmortems/`, never overwritten, served as plain text. It is kept out of `knowledge/`, because dev incidents must not reach the train-only knowledge base.
+
+**Recordings** (`recordings.py`) are static files in the web build, instead of the planned `GET /recordings/{id}`: the public site must work while the EC2 server is off.
+- The real workflow runs cache-only, with an in-memory store and dry-run actions, so recording can't spend, can't open an issue and doesn't add to the run history.
+- A recording is a list of frames: each streamed event plus the run fields that changed then. Plan and findings come from the checkpoints' timestamps. The browser folds frames into the same state the API returns, so live and recorded runs share one view.
+- **Honest presentation.** All 15 dev incidents are recorded, not just the correct ones, and the page says so. Recordings hold no answers. The UI also says that a script gave the approval, that actions were a dry run, and that replies came from the cache. Because cached replies are instant, playback spaces events 0.45–1.5 s apart, while the timeline shows the recorded times.
+
+**Verified** ($0): 211 Python and 17 web tests. In Edge, a static build with the API off listed 15 recordings, played one to the approval pause, opened a citation and finished. With the API on, approving a run wrote the postmortem and the UI opened it. The GitHub executor has been tested only against a fake GitHub so far.

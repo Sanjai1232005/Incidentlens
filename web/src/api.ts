@@ -152,6 +152,7 @@ export interface RunStatus {
 export interface ApiConfig {
   llm_mode: 'cache-only' | 'live'
   invite_required: boolean
+  actions: Record<Proposal['kind'], string> // what approving really does, or 'dry run'
 }
 
 export interface EvalResult {
@@ -231,5 +232,6 @@ export const api = {
       `/investigations/${encodeURIComponent(runId)}/decision`,
       { method: 'POST', body: JSON.stringify(decision) },
     ),
+  postmortemUrl: (runId: string) => `${API_BASE}/investigations/${encodeURIComponent(runId)}/postmortem`,
   streamUrl: (runId: string) => `${API_BASE}/investigations/${encodeURIComponent(runId)}/stream`,
 }

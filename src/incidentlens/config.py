@@ -31,6 +31,10 @@ class Settings(BaseSettings):
 
     mcp_token: str = ""
 
+    # Approved GitHub issues go to this one repo. Both must be set, else issues are a dry run.
+    github_token: str = ""
+    github_demo_repo: str = ""  # owner/name
+
     # HTTP API. "cache-only" (default) never spends: only cached model replies are replayed.
     api_llm_mode: str = "cache-only"  # or "live"
     api_invite_code: str = ""  # if set, starting runs and deciding need X-Invite-Code

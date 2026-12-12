@@ -7,7 +7,7 @@ findings, evidence viewer, cost), the human approval step, and evaluation result
 ```bash
 npm ci
 npm run dev        # http://localhost:5173, proxies /api to the API on 127.0.0.1:8000
-npm test           # Vitest (timeline reducer)
+npm test           # Vitest (timeline, workflow stages, recordings, JSON highlighter)
 npm run build      # type-check + static build into dist/
 ```
 
@@ -17,6 +17,11 @@ runs in replay mode (`API_LLM_MODE=cache-only`) unless told otherwise, so the UI
 A deployed build calls the API at `VITE_API_BASE` (set at build time); the API must then list
 the UI's origin in `API_CORS_ORIGINS`. Routes are client-side, so the static host must serve
 `index.html` for unknown paths.
+
+**Recordings** (`/recordings`) need no API: they are static JSON in `public/recordings/`, written
+by `uv run python -m incidentlens.recordings`. `src/recording.ts` (pure, tested) rebuilds the run
+state at any frame, and `src/usePlayback.ts` is the player clock. Live and recorded runs share
+`src/components/InvestigationView.tsx`.
 
 Layout: `src/api.ts` (typed client), `src/timeline.ts` (stream events to timeline entries,
 pure and tested), `src/useInvestigation.ts` (SSE + status refresh), `src/pages/`,
