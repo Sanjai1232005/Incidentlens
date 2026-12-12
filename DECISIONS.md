@@ -431,3 +431,17 @@ AWS refused to create a CloudFront distribution until AWS Support verifies the a
 - The site uses S3's object address, because S3 website hosting has no HTTPS. That address has no fallback page, so the static build uses hash routes (`index.html#/recordings`).
 - Plain S3 can't send security headers, so the Content Security Policy is a meta tag. It can't stop other sites from framing the page; CloudFront's header can.
 - Anyone can download the files, and the owner pays for the traffic; a budget alarm is still needed.
+
+## 2026-12-12: Run-to-run variance (dev, 10 incidents, 3 runs)
+
+The original dev run plus two live repeats with an empty cache, same prompts, temperature 0:
+
+| | Right service | Right fault, per run | Same fault named in all 3 runs |
+|---|---|---|---|
+| C1 | 10, 10, 10 | 5, 5, 5 | 9/10 |
+| C2 | 10, 10, 10 | 4, 6, 5 | 4/10 |
+
+- The service answer is stable for both. C2's fault type is not: its total barely moves, but the individual answers change in 6 of 10 incidents. Each of its roughly 10 LLM calls can vary and feeds the next.
+- So a fault-type gap of one or two incidents between configurations is within noise.
+- The second repeats are flagged `git_dirty` because of uncommitted Terraform and web files; agent code and prompts were unchanged (same prompt hashes).
+- Total LLM spend so far: $0.95 of the $4.00 cap.
