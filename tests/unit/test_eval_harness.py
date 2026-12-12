@@ -1,13 +1,15 @@
 """Evaluation harness: scoring, conversion from agent results, and the safety guards."""
 
 import argparse
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from eval.configs import from_agent
 from eval.metrics import Prediction, distinct_services, score_one, summarize
-from eval.run_eval import render_markdown, run, select_incidents
+from eval.run_eval import already_final, render_markdown, run, select_incidents
 from incidentlens.agents.schemas import Hypothesis, RCAReport
 from incidentlens.agents.single_agent import AgentResult
 from incidentlens.evidence.store import Evidence
@@ -86,7 +88,8 @@ def test_from_agent_result() -> None:
 
 def _args(**kw: Any) -> argparse.Namespace:
     base = {"config": "C0", "split": "dev", "limit": 0, "incidents": None, "live": False,
-            "cache_only": False, "final": False, "max_cost": 0.5, "label": ""}  # fmt: skip
+            "cache_only": False, "final": False, "max_cost": 0.5, "label": "",
+            "repeat": 0}  # fmt: skip
     return argparse.Namespace(**(base | kw))
 
 
@@ -102,8 +105,35 @@ async def test_llm_configs_need_live_or_cache_only() -> None:
         await run(_args(config="C1"))
 
 
-def test_unprepared_split_is_refused() -> None:
-    # test-split telemetry is deliberately not downloaded while tuning
+@pytest.mark.anyio
+async def test_repeat_is_never_for_test_or_free_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("eval.run_eval.git_state", lambda: ("abc", False))
+    with pytest.raises(SystemExit, match="test runs once"):
+        await run(_args(config="C1", split="test", final=True, live=True, repeat=1))
+    with pytest.raises(SystemExit, match="needs an LLM"):
+        await run(_args(config="C1", cache_only=True, repeat=1))
+
+
+@pytest.mark.anyio
+async def test_test_split_runs_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("eval.run_eval.git_state", lambda: ("abc", False))
+    monkeypatch.setattr("eval.run_eval.already_final", lambda config: f"{config}_test_x.json")
+    with pytest.raises(SystemExit, match="already has its final test result"):
+        await run(_args(config="C1", split="test", final=True, live=True))
+
+
+def test_already_final_ignores_partial_runs(tmp_path: Path) -> None:
+    def write(name: str, partial: bool) -> None:
+        (tmp_path / name).write_text(json.dumps({"meta": {"partial": partial}}))
+
+    write("C1_test_20260101T000000.json", True)
+    write("C2_test_20260101T000000.json", False)
+    assert already_final("C1", tmp_path) is None
+    assert already_final("C2", tmp_path) == "C2_test_20260101T000000.json"
+
+
+def test_unprepared_split_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("eval.run_eval.PROCESSED_DIR", tmp_path)
     with pytest.raises(SystemExit, match="not prepared"):
         select_incidents("test", 0, None)
 

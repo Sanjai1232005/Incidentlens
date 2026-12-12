@@ -192,3 +192,10 @@ def test_latest_results_hides_answer_rows(tmp_path: Path) -> None:
     out = latest_results(tmp_path)
     assert [(r["meta"]["config"], r["summary"]["ac@1"]) for r in out] == [("C0", 0.5), ("C1", 0.9)]
     assert "true_service" not in json.dumps(out) and "rows" not in out[0]
+
+
+def test_test_split_incidents_are_not_offered(tmp_path: Path) -> None:
+    for name, split in (("inc-a", "dev"), ("inc-b", "test")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "manifest.json").write_text(json.dumps({"split": split}))
+    assert list(load_manifests(tmp_path)) == ["inc-a"]

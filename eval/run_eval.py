@@ -14,6 +14,10 @@ Integrity rules enforced here:
 - --max-cost stops the run before the next incident once the spend reaches it.
 - The test split needs --final AND a clean git tree (code and prompts frozen and
   committed), and every result row carries git SHA, prompt hash, model and dataset hash.
+- A configuration with a complete test result can't be run live on test again. A run that
+  stopped early can be continued: finished incidents are served from the cache.
+- --repeat N measures run-to-run variance: it uses its own empty cache, so every reply is
+  new. Never on test, and kept out of the summary.
 """
 
 import argparse
@@ -24,6 +28,7 @@ import subprocess
 import sys
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from eval.configs import describe, make_runner
@@ -71,6 +76,14 @@ def select_incidents(split: str, limit: int, only: list[str] | None) -> list[str
         )
     ids = sorted(ids)
     return ids[:limit] if limit else ids
+
+
+def already_final(config: str, results_dir: Path = RESULTS_DIR) -> str | None:
+    """The complete test result for this configuration, if there is one."""
+    for f in sorted(results_dir.glob(f"{config}_test_*.json")):
+        if not json.loads(f.read_text(encoding="utf-8"))["meta"].get("partial"):
+            return f.name
+    return None
 
 
 def render_markdown(record: dict[str, Any]) -> str:
@@ -152,6 +165,7 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     from mcp import Client
 
     from incidentlens.evidence.store import PostgresEvidenceStore
+    from incidentlens.llm.cache import CACHE_DIR, DiskCache
     from incidentlens.llm.client import CacheOnlyTransport, default_client
     from incidentlens.mcp_server.server import build_server
 
@@ -163,6 +177,12 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
             raise SystemExit("The test split is for the final, frozen evaluation: add --final.")
         if dirty:
             raise SystemExit("Refusing a test run with uncommitted changes (code must be frozen).")
+        if args.repeat:
+            raise SystemExit("--repeat is for variance on dev; test runs once.")
+        if not args.cache_only and (done := already_final(info.name)):
+            raise SystemExit(f"{info.name} already has its final test result: {done}")
+    if args.repeat and not (info.uses_llm and args.live):
+        raise SystemExit("--repeat needs an LLM configuration and --live.")
     if info.uses_llm and not (args.live or args.cache_only):
         raise SystemExit(f"{args.config} calls an LLM: pass --live (paid) or --cache-only ($0).")
 
@@ -171,6 +191,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
     if llm is not None and args.cache_only:
         llm.transport = CacheOnlyTransport()
         llm._credit_check = None  # nothing is spent; no need to ask OpenRouter
+    if llm is not None and args.repeat:
+        llm.cache = DiskCache(CACHE_DIR.parent / f"llm-repeat-{args.repeat}")
     store = PostgresEvidenceStore(settings.database_url) if info.uses_llm else None
 
     eval_id = f"eval-{datetime.now(UTC):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:4]}"
@@ -190,7 +212,8 @@ async def run(args: argparse.Namespace) -> dict[str, Any]:
         "max_tool_calls": settings.run_max_tool_calls,
         "label": args.label,
         "stopped_early": None,
-        "partial": bool(args.limit or args.incidents),
+        "repeat": args.repeat,
+        "partial": bool(args.limit or args.incidents or args.repeat),
     }
     preds = []
     spent = 0.0
@@ -241,6 +264,7 @@ def main() -> None:
     p.add_argument("--live", action="store_true", help="allow paid LLM calls")
     p.add_argument("--cache-only", action="store_true", help="replay from cache, $0")
     p.add_argument("--final", action="store_true", help="required for the test split")
+    p.add_argument("--repeat", type=int, default=0, help="variance run N, with a fresh cache")
     p.add_argument("--max-cost", type=float, default=0.50, help="stop once spend reaches this")
     p.add_argument("--label", default="", help="free-text note stored with the run")
     args = p.parse_args()

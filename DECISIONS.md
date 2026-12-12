@@ -400,3 +400,11 @@ The first UI was correct but plain. The redesign keeps the same data flow and AP
 - **Honest presentation.** All 15 dev incidents are recorded, not just the correct ones, and the page says so. Recordings hold no answers. The UI also says that a script gave the approval, that actions were a dry run, and that replies came from the cache. Because cached replies are instant, playback spaces events 0.45–1.5 s apart, while the timeline shows the recorded times.
 
 **Verified** ($0): 211 Python and 17 web tests. In Edge, a static build with the API off listed 15 recordings, played one to the approval pause, opened a citation and finished. With the API on, approving a run wrote the postmortem and the UI opened it. The GitHub executor has been tested only against a fake GitHub so far.
+
+## 2026-12-12: Final evaluation procedure, fixed before seeing any test result
+
+- **Frozen:** the prompts are those of the dev results (C1 `edac0e98c0e2`, C2 `9d8d448d55a4`, `cbf5ab3`). Days 16-18 added the approval step, API, UI and recordings; evaluation runs skip approval.
+- **Test:** C0, C1 and C2 each run once on all 30 test incidents. The harness refuses a second paid test run of a configuration that has a complete result. A run that stops early may be continued, with finished incidents served from the cache.
+- **Nothing is tuned afterwards.** Bad results are reported as they are, with a failure analysis.
+- **Variance:** the plan repeats a 10-case subset 3x. It is done on dev (`--repeat N`, with its own empty cache, because cached replies would show zero variance), so the test split is still used once.
+- **The API hides test incidents,** so they can't be investigated from the UI.

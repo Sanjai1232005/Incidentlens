@@ -117,10 +117,14 @@ async def default_services() -> AsyncIterator[Services]:
 
 
 def load_manifests(root: Path) -> dict[str, dict[str, Any]]:
+    """Incidents the API offers. Test-split incidents are left out: they are for the final
+    evaluation only, and must not be investigated from the UI."""
     out: dict[str, dict[str, Any]] = {}
     if root.is_dir():
         for m in sorted(root.glob("inc-*/manifest.json")):
             data = json.loads(m.read_text(encoding="utf-8"))
+            if data.get("split") == "test":
+                continue
             out[m.parent.name] = {k: data[k] for k in PUBLIC_MANIFEST_FIELDS if k in data}
     return out
 
