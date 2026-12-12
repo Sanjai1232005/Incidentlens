@@ -1,5 +1,9 @@
 output "url" {
-  value = "https://${aws_cloudfront_distribution.site.domain_name}"
+  value = (
+    var.use_cloudfront
+    ? "https://${one(aws_cloudfront_distribution.site[*].domain_name)}"
+    : "https://${aws_s3_bucket.site.bucket_regional_domain_name}/index.html"
+  )
 }
 
 output "bucket" {
@@ -7,7 +11,8 @@ output "bucket" {
 }
 
 output "distribution" {
-  value = aws_cloudfront_distribution.site.id
+  description = "Empty while the site is served from S3 directly"
+  value       = var.use_cloudfront ? one(aws_cloudfront_distribution.site[*].id) : ""
 }
 
 output "deploy_role" {

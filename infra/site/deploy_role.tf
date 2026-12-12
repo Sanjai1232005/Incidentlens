@@ -35,9 +35,12 @@ data "aws_iam_policy_document" "deploy" {
     actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.site.arn]
   }
-  statement {
-    actions   = ["cloudfront:CreateInvalidation"]
-    resources = [aws_cloudfront_distribution.site.arn]
+  dynamic "statement" {
+    for_each = aws_cloudfront_distribution.site[*].arn
+    content {
+      actions   = ["cloudfront:CreateInvalidation"]
+      resources = [statement.value]
+    }
   }
 }
 

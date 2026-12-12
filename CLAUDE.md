@@ -10,7 +10,7 @@ IncidentLens is an evidence-grounded multi-agent system for incident root-cause 
 
 ## Commands
 
-Demo scripts (`scripts/`) and deployment are still planned (Day 19); check before relying on them.
+Public site (Day 19): Terraform in `infra/site/` (local state file, gitignored: never delete it), published with `uv run python scripts/deploy_site.py`. Served from a public S3 bucket until AWS verifies the account for CloudFront (then `use_cloudfront = true`). The static build (`VITE_STATIC=1`) has no API: recordings + `web/public/results.json` (from `uv run python -m eval.export_results`). Final test results exist (2026-12-12): never rerun or tune on test. The EC2 live demo is still planned.
 
 - Install deps: `uv sync`
 - Local infra (Postgres 16 + pgvector): `docker compose up -d --wait`. It listens on **localhost:5433**, because the user has a separate native Postgres on 5432; don't touch that one. CI's Postgres service uses 5432. If `docker` isn't on PATH in Git Bash, prepend `/c/Program Files/Docker/Docker/resources/bin`.

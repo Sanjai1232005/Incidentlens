@@ -408,3 +408,26 @@ The first UI was correct but plain. The redesign keeps the same data flow and AP
 - **Nothing is tuned afterwards.** Bad results are reported as they are, with a failure analysis.
 - **Variance:** the plan repeats a 10-case subset 3x. It is done on dev (`--repeat N`, with its own empty cache, because cached replies would show zero variance), so the test split is still used once.
 - **The API hides test incidents,** so they can't be investigated from the UI.
+
+## 2026-12-12: Final test results
+
+30 unseen incidents, each configuration run once at `7482003`, prompts frozen:
+
+| | AC@1 | AC@3 | Fault@1 | Completed | $/run | p50 |
+|---|---|---|---|---|---|---|
+| C0 | 0.300 | 0.933 | 0.233 | 30/30 | $0 | 0.3 s |
+| C1 | 0.900 | 0.900 | 0.500 | 27/30 | $0.0031 | 13.5 s |
+| C2 | 1.000 | 1.000 | 0.367 | 30/30 | $0.0068 | 29.5 s |
+
+- **C2's lead on the service is not evidence for multi-agent reasoning.** All 3 C1 misses were malformed JSON; whenever C1 answered, its service was right (27/27). C2 uses structured outputs and C1 doesn't, so the comparison is confounded. With 3 discordant pairs the difference isn't significant either (exact McNemar p = 0.25).
+- **Fault type is the weak spot.** Packet loss was called "delay" in all 5 cases by both agents; C2 also missed all 5 memory faults.
+- C2 costs about 2.2x as much and takes about 2.2x as long as C1.
+- Nothing is changed or rerun on test because of this. A fair follow-up (structured output for C1) needs new unseen incidents.
+
+## 2026-12-12: Public site on S3 without CloudFront, for now
+
+AWS refused to create a CloudFront distribution until AWS Support verifies the account. Until then the user chose a publicly readable bucket. It holds only the built site (recordings, summary results, no answers).
+- Terraform (`infra/site`) has a switch, `use_cloudfront`. Off: objects are world-readable over HTTPS only, and can't be listed or written. On: private bucket behind CloudFront.
+- The site uses S3's object address, because S3 website hosting has no HTTPS. That address has no fallback page, so the static build uses hash routes (`index.html#/recordings`).
+- Plain S3 can't send security headers, so the Content Security Policy is a meta tag. It can't stop other sites from framing the page; CloudFront's header can.
+- Anyone can download the files, and the owner pays for the traffic; a budget alarm is still needed.

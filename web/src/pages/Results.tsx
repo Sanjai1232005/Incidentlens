@@ -49,6 +49,13 @@ function SplitResults({ split, rows }: { split: string; rows: EvalResult[] }) {
         <h2 className="text-lg font-semibold capitalize text-white">{split} split</h2>
         <span className="text-xs text-slate-500">{n ?? '?'} incidents · one incident = {n ? (1 / n).toFixed(3) : '?'}</span>
       </div>
+      {split === 'test' && (
+        <p className="max-w-4xl rounded-lg bg-amber-500/[0.07] px-4 py-3 text-sm leading-relaxed text-slate-300 ring-1 ring-amber-400/20">
+          <strong className="text-amber-200">Read with care:</strong> C2&apos;s lead over C1 on the service (30 of 30 against
+          27 of 30) does not show that multi-agent reasoning is better. All three C1 misses were malformed JSON, and only C2
+          uses structured output. The difference is not statistically significant, and C1 named the right fault type more often.
+        </p>
+      )}
       <div className="grid gap-4 xl:grid-cols-3">
         <Card title="Accuracy" icon={Target} className="xl:col-span-2" actions={<Legend series={series} />}>
           <GroupedBars groups={ACCURACY} series={series} values={(g, s) => num(by(s), g)} />
@@ -112,7 +119,9 @@ function SplitResults({ split, rows }: { split: string; rows: EvalResult[] }) {
 
 export default function Results() {
   const results = useLoad(loadResults)
-  const splits = [...new Set((results.data ?? []).map((r) => r.meta.split))]
+  // Test first: it is the unbiased result.
+  const order = ['test', 'dev', 'train']
+  const splits = [...new Set((results.data ?? []).map((r) => r.meta.split))].sort((a, b) => order.indexOf(a) - order.indexOf(b))
   return (
     <div className="space-y-6">
       <header className="animate-enter">

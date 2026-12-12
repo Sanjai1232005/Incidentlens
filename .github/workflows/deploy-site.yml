@@ -1,4 +1,4 @@
-# Publishes the static site (recordings + results). Needs three repository variables, from
+# Publishes the static site (recordings + results). Needs repository variables, from
 # `terraform output` in infra/site: AWS_DEPLOY_ROLE, SITE_BUCKET, SITE_DISTRIBUTION.
 # Without them the job is skipped. Login is GitHub OIDC: no AWS keys are stored.
 name: deploy-site
@@ -40,4 +40,4 @@ jobs:
         run: |
           aws s3 sync web/dist/assets "$TARGET/assets" --cache-control "public,max-age=31536000,immutable" --only-show-errors
           aws s3 sync web/dist "$TARGET" --exclude "assets/*" --delete --cache-control "no-cache" --only-show-errors
-          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths "/*"
+          if [ -n "$DISTRIBUTION" ]; then aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths "/*"; fi

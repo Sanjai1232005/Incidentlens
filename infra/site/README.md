@@ -1,4 +1,9 @@
-# Public site (S3 + CloudFront)
+# Public site (S3, optionally CloudFront)
+
+By default the site is served from S3's own HTTPS address and the bucket's objects are publicly
+readable (not listable, not writable). To put CloudFront in front and make the bucket private
+again, set `use_cloudfront = true` in `terraform.tfvars` and apply. New AWS accounts must first
+be verified for CloudFront by AWS Support.
 
 ```bash
 cd infra/site
@@ -16,4 +21,4 @@ AWS login needs `budgets:ViewBudget` and `budgets:ModifyBudget`.
 
 **Deploys from GitHub:** set three repository variables (Settings → Secrets and variables →
 Actions → Variables) from `terraform output`: `AWS_DEPLOY_ROLE` (deploy_role), `SITE_BUCKET`
-(bucket) and `SITE_DISTRIBUTION` (distribution). Until then the deploy job is skipped.
+(bucket) and, with CloudFront, `SITE_DISTRIBUTION` (distribution). Until then the deploy job is skipped.

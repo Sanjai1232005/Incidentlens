@@ -1,4 +1,5 @@
-# The public site: a private S3 bucket that only CloudFront can read.
+# The public site: an S3 bucket read through CloudFront, or directly while CloudFront is not
+# available (var.use_cloudfront). The bucket holds only files that are meant to be public.
 
 resource "random_id" "suffix" {
   byte_length = 4
@@ -16,23 +17,42 @@ resource "aws_s3_bucket" "site" {
 resource "aws_s3_bucket_public_access_block" "site" {
   bucket                  = aws_s3_bucket.site.id
   block_public_acls       = true
-  block_public_policy     = true
   ignore_public_acls      = true
-  restrict_public_buckets = true
+  block_public_policy     = var.use_cloudfront
+  restrict_public_buckets = var.use_cloudfront
 }
 
 data "aws_iam_policy_document" "bucket" {
   statement {
+    # Read objects only: nobody can list the bucket or write to it.
     actions   = ["s3:GetObject"]
     resources = ["${aws_s3_bucket.site.arn}/*"]
     principals {
-      type        = "Service"
-      identifiers = ["cloudfront.amazonaws.com"]
+      type        = var.use_cloudfront ? "Service" : "*"
+      identifiers = [var.use_cloudfront ? "cloudfront.amazonaws.com" : "*"]
+    }
+    dynamic "condition" {
+      for_each = aws_cloudfront_distribution.site[*].arn
+      content {
+        test     = "StringEquals"
+        variable = "AWS:SourceArn"
+        values   = [condition.value]
+      }
+    }
+  }
+  statement {
+    sid       = "HttpsOnly"
+    effect    = "Deny"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.site.arn}/*"]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
     }
     condition {
-      test     = "StringEquals"
-      variable = "AWS:SourceArn"
-      values   = [aws_cloudfront_distribution.site.arn]
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
     }
   }
 }
@@ -91,6 +111,7 @@ data "aws_cloudfront_cache_policy" "optimized" {
 }
 
 resource "aws_cloudfront_distribution" "site" {
+  count               = var.use_cloudfront ? 1 : 0
   comment             = "IncidentLens public site"
   enabled             = true
   default_root_object = "index.html"
@@ -111,17 +132,6 @@ resource "aws_cloudfront_distribution" "site" {
     compress                   = true
     cache_policy_id            = data.aws_cloudfront_cache_policy.optimized.id
     response_headers_policy_id = aws_cloudfront_response_headers_policy.site.id
-  }
-
-  # S3 answers 403 for unknown keys; React Router needs index.html for its own routes.
-  dynamic "custom_error_response" {
-    for_each = [403, 404]
-    content {
-      error_code            = custom_error_response.value
-      response_code         = 200
-      response_page_path    = "/index.html"
-      error_caching_min_ttl = 10
-    }
   }
 
   restrictions {

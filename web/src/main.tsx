@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, Link, RouterProvider } from 'react-router'
+import { createBrowserRouter, createHashRouter, Link, RouterProvider } from 'react-router'
 
 import Layout from './components/Layout'
 import './index.css'
@@ -20,7 +20,9 @@ function NotFound() {
   )
 }
 
-const router = createBrowserRouter([
+// The static site may be served straight from a bucket, which knows only real files, so its
+// routes live after the "#" (index.html#/recordings) and survive a page refresh.
+const router = (STATIC_SITE ? createHashRouter : createBrowserRouter)([
   {
     element: <Layout />,
     children: [
